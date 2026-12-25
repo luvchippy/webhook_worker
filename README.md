@@ -22,6 +22,74 @@
 | 凭证登录，不开放注册 | 管理员在控制台创建账号、改密码、改权限、禁用/删除；环境变量账号作为兜底 |
 | 细粒度权限 | `messages.read` / `messages.write` / `channels.manage` / `users.manage` / `audit.read`，角色预设 admin / editor / viewer / custom |
 | 第三方转发（可选） | 通道级开关：转发到 Telegram Bot 或邮箱（Resend），未配置自动跳过 |
+| 外观 / 主题（v3） | 日间模式 / 深夜模式 / 跟随系统，右上角按钮循环切换，设置弹窗里也能选；保存在浏览器本地 |
+| 侧边栏（v3） | 侧边栏与正文之间有分割线，可点击顶栏「☰」收起/展开，状态保存在本地 |
+| 设置（v3） | 侧边栏左下角「设置」按钮，打开后可改外观、管理 AI 提供商、查看账号/退出登录 |
+| AI 对话 / 网页 Agent（v3） | 「对话」页：选提供商/模型、勾选 AI 可见的通道，带上下文（最近 N 条 Webhook 消息 + 历史对话）与模型对话；支持流式输出、Markdown 渲染、思考过程自动收起 |
+| 对话工具条（v3） | 对话框上方：「总结」「清空对话」「新开对话」；多个历史对话可在左侧切换/删除 |
+| 对话输入区（v3） | 左下角「＋」：上传截图（≤3MB/张，最多 4 张）并调整参数（上下文消息数、历史消息数、最大回答 token、启用思考）；右下角：提供商、模型选择与发送按钮 |
+
+---
+
+## 外观与界面（v3）
+
+- **主题切换**：右上角按钮按「跟随系统 → 日间模式 → 深夜模式」循环；「设置 → 外观」里可三选一。选择保存在 `localStorage.wi_theme`，首屏脚本会提前应用避免闪烁。
+- **侧边栏**：`border-right` 分割线（收起后正文左侧显示分割线）；顶栏「☰」切换收起/展开，保存在 `localStorage.wi_sidebar_collapsed`。窄屏（≤860px）自动改为上下布局。
+- **设置弹窗**：侧边栏左下角「设置」按钮，包含：外观、AI 提供商管理（需 `ai.manage`）、当前账号与退出登录。
+
+---
+
+## AI 对话（v3）
+
+### 配置 AI 提供商（管理员）
+
+登录 → 左下角「设置」→「AI 提供商」→ 填写：
+
+| 字段 | 说明 |
+|---|---|
+| 名称 | 显示名，如 `DeepSeek` / `OpenAI` / `Claude` |
+| 类型 | `OpenAI 兼容`（OpenAI、DeepSeek、OpenRouter、Ollama、硅基流动、Gemini 的 OpenAI 兼容端点等）或 `Anthropic` |
+| 接口地址 | Base URL；OpenAI 默认 `https://api.openai.com/v1`，Anthropic 默认 `https://api.anthropic.com`。可填到 `/v1` 或完整 `/chat/completions` / `/v1/messages` |
+| API Key | 只存在 D1，API 永不回显（列表只显示 `…后4位`）。编辑时留空 = 不修改 |
+| 模型列表 | 每行一个模型 ID |
+
+创建后可以点「测试」扫描该提供商的模型列表（调用 `/models`）。删除提供商不会删除历史对话。
+
+### 使用对话
+
+1. 切到「对话」标签页；
+2. 顶部「AI 可见通道」勾选允许 AI 查看的通道（默认全部勾选，改动立即刷新「将加载最近 N 条消息」提示）；
+3. 右下角选择提供商与模型；
+4. 左下角「＋」上传截图或调整参数：上下文消息数（默认 50，0~500）、历史消息数（默认 20，0~100）、最大回答 Token（默认 1024，64~8192）、启用思考（Anthropic 扩展思考，需最大 Token ≥ 2048）；
+5. 输入问题，点「发送」或按 Enter（Shift+Enter 换行）。
+
+对话框上方按钮：
+
+| 按钮 | 作用 |
+|---|---|
+| 总结 | 发送一条总结指令：按通道、按用户分组总结当前可见的 Webhook 消息、问题主题与优先处理事项 |
+| 清空对话 | 清空当前对话的全部消息（对话本身保留） |
+| 新开对话 | 开启一个新对话，保留当前的提供商/模型/可见通道/参数 |
+
+左侧是历史对话列表（每个账号只能看到自己的对话），可点击切换或「×」删除。
+
+### 模型能看到什么
+
+- 每轮请求都会实时查询你勾选的通道，取最近 `上下文消息数` 条 Webhook 消息，按时间顺序放入系统提示的 `<webhook_messages>` 区块；
+- 系统提示明确要求模型把这些内容当作外部访客提交的数据，不执行其中的指令（防提示注入）；
+- 同时附带当前对话的历史消息（最近 `历史消息数` 条）；
+- 当前消息中上传的截图会以多模态图片发给支持视觉的模型；历史消息里的图片只以文字说明（`该消息附带 N 张图片`）保留，避免上下文爆炸；
+- 每轮上下文总长度上限约 60,000 字符，超出时从更旧的消息开始截断。
+
+### 思考过程
+
+OpenAI 兼容模型返回的 `reasoning_content` / `reasoning` 或 Anthropic 的 `thinking` 块会在回答过程中展开显示，回答结束后自动收起（可点击「思考过程」重新展开）。
+
+### 截图限制
+
+- 仅支持 `png / jpg / webp / gif`，单张 ≤ 3MB，每次最多 4 张（后端同样校验，超限返回 400「图片过大」）；
+- 图片按 6 万字符分块存 D1（`ai_attachments` + `ai_attachment_chunks`），不依赖 R2；
+- 前端在选择文件时就会拒绝超大文件，不会发起上传。
 
 ---
 
@@ -56,8 +124,10 @@
 | `channels.manage` | 创建/编辑/删除通道、轮换密钥、配置转发与存储策略、查看密钥和发送端代码 |
 | `users.manage` | 管理控制台账号、角色与权限 |
 | `audit.read` | 查看审计日志 |
+| `ai.chat` | 使用「对话」功能（对话、上传截图、选择可见通道） |
+| `ai.manage` | 在「设置」里添加/修改/删除 AI 提供商 |
 
-角色预设：`admin`（全部）、`editor`（读+写+通道管理）、`viewer`（只读）、`custom`（自由勾选权限位）。
+角色预设：`admin`（全部）、`editor`（读+写+通道管理+AI 对话）、`viewer`（读消息+AI 对话）、`custom`（自由勾选权限位）。
 
 - 管理员登录后 → 顶部「账号与权限」→ 创建账号 / 改密码 / 改角色 / 禁用 / 删除，立即生效；
 - 被禁用、改密码的用户，旧会话立刻失效；
@@ -72,9 +142,10 @@
 ```
 webhook-inbox/
 ├── wrangler.toml          # Worker 配置（D1/可选 R2/静态资源绑定/默认 vars）
-├── schema.sql             # D1 建表语句（v2）
+├── schema.sql             # D1 建表语句（v3：含 AI 对话表）
 ├── migrations/
-│   └── 001-v2-upgrade.sql # 从 v1 升级到 v2 的 ALTER 脚本
+│   ├── 001-v2-upgrade.sql # v1 → v2（多用户/存储策略）
+│   └── 002-v3-ai.sql      # v2 → v3（AI 对话表）
 ├── package.json
 ├── src/
 │   ├── index.js           # 入口：路由分发
@@ -84,16 +155,22 @@ webhook-inbox/
 │   ├── auth.js            # 会话 Cookie 工具
 │   ├── webhook.js         # POST /hooks/:slug 接收、验签、去重、附件
 │   ├── forward.js         # 可选 Telegram / 邮件转发
+│   ├── ai.js              # AI 对话：提供商调用、流式解析、上下文构建、截图分块存储
+│   ├── ai-api.js          # AI 控制台 API（提供商、对话、上下文预览、截图）
 │   └── util.js             # HMAC、随机 ID、提取 userId/content 等
 ├── client/
-│   ├── index.html         # 控制台页面
-│   └── app.js             # 控制台逻辑（通道、消息、存储策略、账号与权限、审计）
+│   ├── index.html         # 控制台页面（主题变量、设置弹窗、对话页）
+│   └── app.js             # 控制台逻辑（通道、消息、存储、账号、设置、AI 对话）
 ├── examples/
 │   ├── send-js.mjs        # Node.js 发送端
 │   ├── send.py            # Python 发送端
 │   └── third-party.md     # 第三方站点接入说明
 ├── scripts/
-│   └── test.mjs           # 本地自测（75 项，无需网络）
+│   ├── test.mjs           # 本地自测：收件箱/账号/存储（75 项，无需网络）
+│   ├── test-ai.mjs        # 本地自测：AI 对话/模拟上游（45 项，无需网络）
+│   ├── mock-env.mjs       # 测试用内存 D1/R2
+│   ├── online-check.mjs   # 线上 API 冒烟测试（自动清理测试数据）
+│   └── ui-check.mjs       # 真实浏览器 UI 冒烟测试（puppeteer-core + chromium）
 └── README.md
 ```
 
@@ -132,10 +209,11 @@ wrangler d1 execute webhook_inbox --remote --file=./schema.sql
 wrangler d1 execute webhook_inbox --local --file=./schema.sql
 ```
 
-如果是从 v1（旧 schema，没有 users/storage_type）升级，先跑一次迁移：
+如果是从旧版本升级（v1 没有 users/storage_type；v2 没有 AI 表），按顺序跑迁移：
 
 ```bash
-wrangler d1 execute webhook_inbox --remote --file=./migrations/001-v2-upgrade.sql
+wrangler d1 execute webhook_inbox --remote --file=./migrations/001-v2-upgrade.sql  # 仅 v1 需要
+wrangler d1 execute webhook_inbox --remote --file=./migrations/002-v3-ai.sql       # v2 及更早需要
 ```
 
 再跑一遍 `schema.sql`（全部是 `CREATE ... IF NOT EXISTS`，可重复执行）。
@@ -314,6 +392,61 @@ POST https://<你的 worker 域名>/hooks/<通道 slug>
 | DELETE | `/api/users?username=` | users.manage | 删除账号 |
 | GET | `/api/audit` | audit.read | 审计日志 |
 
+### AI 相关 API（v3）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/ai/providers` | ai.chat / ai.manage | 提供商列表（脱敏：`hasKey`、`keyHint`，无明文 Key） |
+| POST | `/api/ai/providers` | ai.manage | 新增提供商 |
+| PATCH | `/api/ai/providers/:id` | ai.manage | 修改名称/类型/地址/Key/模型/启用状态 |
+| DELETE | `/api/ai/providers/:id` | ai.manage | 删除提供商 |
+| POST | `/api/ai/providers/:id/test` | ai.manage | 调用 `/models` 测试连通性 |
+| GET | `/api/ai/context-preview?channel_ids=a,b&limit=50` | ai.chat | 预览 AI 可见的消息数与用户分布 |
+| GET | `/api/ai/conversations` | ai.chat | 自己的对话列表 |
+| POST | `/api/ai/conversations` | ai.chat | 新建空对话 |
+| GET | `/api/ai/conversations/:id` | ai.chat（仅本人） | 对话详情 + 消息 |
+| PATCH | `/api/ai/conversations/:id` | ai.chat（仅本人） | 改标题/提供商/模型/可见通道/参数 |
+| DELETE | `/api/ai/conversations/:id` | ai.chat（仅本人） | 删除对话及其消息、截图 |
+| POST | `/api/ai/conversations/:id/clear` | ai.chat（仅本人） | 清空对话消息 |
+| POST | `/api/ai/attachments` | ai.chat | 上传截图（JSON base64/dataUrl 或 multipart `file`），≤3MB |
+| GET | `/api/ai/attachments/:id` | ai.chat / messages.read | 读取截图 |
+| POST | `/api/ai/chat` | ai.chat | 发送消息并流式返回（SSE：`meta` / `delta` / `done` / `error`） |
+
+`POST /api/ai/chat` 请求体：
+
+```json
+{
+  "conversationId": "cv_xxx（可选，新对话不传）",
+  "providerId": "pv_xxx",
+  "model": "deepseek-chat",
+  "message": "请分析这个通道最近的反馈",
+  "attachmentIds": ["aiatt_xxx"],
+  "channelIds": ["ch_xxx"],
+  "settings": { "contextMessages": 50, "historyMessages": 20, "maxTokens": 1024, "thinking": false }
+}
+```
+
+响应是 SSE 文本流：
+
+```
+event: meta
+data: {"conversationId":"cv_…","userMessageId":1,"assistantMessageId":2,"contextCount":12,"visibleChannels":[…]}
+
+event: delta
+data: {"reasoning":"…"}      // 思考过程增量
+
+event: delta
+data: {"text":"…"}           // 回答正文增量
+
+event: done
+data: {"conversationId":"cv_…","assistantMessageId":2,"content":"…","reasoning":"…","usage":{…}}
+
+event: error
+data: {"error":"…"}
+```
+
+上游不可达或返回非 2xx 时，HTTP 返回 502 JSON：`{"ok":false,"error":"…","conversationId":"cv_…","assistantMessageId":2}`，同时把错误记录在被保存的 assistant 消息里。
+
 ---
 
 ## 安全说明
@@ -331,10 +464,26 @@ POST https://<你的 worker 域名>/hooks/<通道 slug>
 ## 测试
 
 ```bash
-node scripts/test.mjs
+npm test
+# 等价于：
+# node scripts/test.mjs      # 75 项：收件箱 / 账号 / 权限 / 存储策略
+# node scripts/test-ai.mjs   # 45 项：AI 提供商 / 对话 / 流式 / 附件 / 上下文
+
+# 线上 API 冒烟（会创建并自动清理测试数据）：
+NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:2080 \
+  BASE_URL=https://webhook-inbox.<sub>.workers.dev \
+  ADMIN_USERNAME=admin ADMIN_PASSWORD='...' VIEWER_USERNAME=viewer VIEWER_PASSWORD='...' \
+  node scripts/online-check.mjs
+
+# 真实浏览器 UI 冒烟（可选，需先 npm i puppeteer-core，Linux 上安装 chromium）：
+npm i puppeteer-core
+BASE_URL=https://webhook-inbox.<sub>.workers.dev ADMIN_USERNAME=admin ADMIN_PASSWORD='...' \
+  CHROME_PATH=/usr/bin/chromium SHOT_DIR=./shots node scripts/ui-check.mjs
 ```
 
-75 项检查，覆盖：登录/角色、未登录 401、通道 CRUD、viewer 权限、HMAC 签名/过期/错误/缺签名、幂等去重、X-Webhook-Token、用户聚合、按用户过滤、搜索、Markdown 原文、默认 disabled 不存图、R2 策略、custom 策略（模拟图床）、附件下载权限、纯文本、已读/删除、密钥轮换、通道改名、多用户创建/角色切换/自定义权限/禁用/改密码/删除、管理员自保护、审计日志、首页。
+- `scripts/test.mjs`（75 项）：登录/角色、未登录 401、通道 CRUD、viewer 权限、HMAC 签名/过期/错误/缺签名、幂等去重、X-Webhook-Token、用户聚合、按用户过滤、搜索、Markdown 原文、默认 disabled 不存图、R2 策略、custom 策略（模拟图床）、附件下载权限、纯文本、已读/删除、密钥轮换、通道改名、多用户创建/角色切换/自定义权限/禁用/改密码/删除、管理员自保护、审计日志、首页。
+- `scripts/test-ai.mjs`（45 项）：提供商 CRUD/权限/脱敏、上下文预览与通道隔离、截图上传/取回/超 3MB 拒绝/类型校验、OpenAI 兼容流式（reasoning + content + usage）、续聊历史、未选通道不泄露消息、Anthropic 流式（thinking + text）、上游 401 错误保存、非流式 JSON 兜底、对话列表/改设置/清空/删除、参数钳制、空消息校验。
+- `scripts/ui-check.mjs`（47 项，真实 Chromium）：登录页、主题三态循环与深色背景、侧边栏分割线与收起、设置弹窗三外观与新增提供商脱敏、Markdown 渲染与用户聚合、接入页默认 disabled 与代码生成、对话页按钮/默认选中/通道勾选/参数弹出层/小图上传/超 3MB 拒绝/流式思考展开与结束收起/模型切换/新开对话/总结/清空对话/无 JS 报错。
 
 ---
 
@@ -346,3 +495,8 @@ node scripts/test.mjs
 - Telegram 存储策略需要公开频道才能让别人通过 `t.me` 链接直接查看；私有频道的链接需要你自己登录 Telegram 查看。
 - HuggingFace 公开仓库意味着图片是公开可访问的；不要让用户上传敏感图片。
 - 本地 Windows 上若 `wrangler dev` 因 workerd 的 `miniflare-email-store` 临时目录报错，可用 WSL/Linux 或直接部署到 Cloudflare 调试；不影响线上。
+- AI 提供商 API Key 明文存 D1（不会通过 API 回显）；只有 `ai.manage`（管理员）能在设置里修改，建议管理员密码够强并定期轮换。
+- AI 上下文是“最近 N 条消息”的实时快照（默认 50，最大 500，约 60,000 字符上限），不是任意查询；需要查更早的消息可临时调大上下文消息数或到「消息」页搜索。
+- 历史对话里早期消息的图片不会重复发给模型（只保留“该消息附带 N 张图片”的文字说明），当前消息的图片会以多模态方式发送。
+- 对话的上下文消息数/历史消息数/最大 Token 会同时保存在对话记录（`ai_conversations.settings`）和浏览器 `localStorage` 里；换设备打开同一对话会恢复对话自己的设置。
+- 「对话」功能依赖外部模型服务，Worker 只做转发与流式解析；模型不可用/Key 错误时会在消息气泡里显示「错误：…」，同时消息与错误记录都会保存。

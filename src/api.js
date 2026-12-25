@@ -7,6 +7,11 @@ import {
   envAccounts, userFromRow, hashPassword, verifyPassword,
 } from "./accounts.js";
 import { envDefaults, publicStorageConfig, STORAGE_TYPES } from "./storage.js";
+import {
+  PROVIDER_TYPES, publicProvider, normalizeBaseUrl, normalizeModels, normalizeSettings,
+  DEFAULT_AI_SETTINGS, safeParseArray, previewWebhookContext, saveAiAttachment,
+  getAiAttachmentBytes, getAiAttachmentMeta,
+} from "./ai.js";
 
 // ---------- 会话 ----------
 async function getSession(env, request) {
@@ -46,7 +51,7 @@ function isAdminUser(user) {
   return hasPermission(user.permissions, "users.manage") || user.role === "admin";
 }
 
-async function audit(env, actor, action, target = "", detail = "") {
+export async function audit(env, actor, action, target = "", detail = "") {
   await env.DB.prepare("INSERT INTO audit_logs (actor, action, target, detail, created_at) VALUES (?,?,?,?,?)")
     .bind(actor, action, target, detail, Date.now()).run();
 }

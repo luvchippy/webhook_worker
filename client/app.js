@@ -1,5 +1,6 @@
 // Webhook Inbox 控制台前端（无依赖）
 const $ = (sel) => document.querySelector(sel);
+
 const state = {
   me: null,
   channels: [],
@@ -9,7 +10,31 @@ const state = {
   users: [],
   q: "",
   tab: "inbox",
+  theme: localStorage.getItem("wi_theme") || "system",
+  sidebarCollapsed: localStorage.getItem("wi_sidebar_collapsed") === "1",
+  ai: {
+    providers: [],
+    providersLoaded: false,
+    conversations: [],
+    conversationId: null,
+    messages: [],
+    channelIds: null,
+    selectedProviderId: localStorage.getItem("wi_ai_provider") || "",
+    selectedModel: localStorage.getItem("wi_ai_model") || "",
+    settings: loadJson("wi_ai_settings") || { contextMessages: 50, historyMessages: 20, maxTokens: 1024, thinking: false },
+    attachments: [],
+    sending: false,
+    contextPreview: null,
+    editingProviderId: null,
+  },
 };
+
+function loadJson(key) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; }
+}
+function saveJson(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
 
 const api = async (path, opts = {}) => {
   const res = await fetch(path, {
@@ -27,11 +52,54 @@ const api = async (path, opts = {}) => {
   return data;
 };
 
-const ESC = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const esc = ESC;
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const fmtTime = (ms) => { if (!ms) return "-"; const d = new Date(Number(ms)); return d.toLocaleString("zh-CN", { hour12: false }); };
 const can = (perm) => Array.isArray(state.me?.permissions) && state.me.permissions.includes(perm);
 const isAdmin = () => state.me?.role === "admin";
+const ROLE_LABELS = { admin: "管理员", editor: "编辑", viewer: "只读", custom: "自定义" };
+const PERM_LABELS = {
+  "messages.read": "查看消息/附件",
+  "messages.write": "标记已读/删除消息",
+  "channels.manage": "管理通道/密钥/存储",
+  "users.manage": "管理账号与权限",
+  "audit.read": "查看审计日志",
+  "ai.chat": "使用 AI 对话",
+  "ai.manage": "配置 AI 提供商",
+};
+
+// ---------- 外观：日间 / 深夜 / 跟随系统 ----------
+const THEME_LABELS = { light: "日间模式", dark: "深夜模式", system: "跟随系统" };
+
+function applyTheme() {
+  const mode = ["light", "dark", "system"].includes(state.theme) ? state.theme : "system";
+  const sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const dark = mode === "dark" || (mode === "system" && sysDark);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.documentElement.dataset.themeMode = mode;
+  try { localStorage.setItem("wi_theme", mode); } catch {}
+  const btn = $("#themeBtn");
+  if (btn) btn.textContent = THEME_LABELS[mode];
+  const seg = $("#themeSeg");
+  if (seg) seg.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.themeMode === mode));
+}
+function setTheme(mode) {
+  state.theme = mode;
+  applyTheme();
+}
+function cycleTheme() {
+  state.theme = state.theme === "light" ? "dark" : state.theme === "dark" ? "system" : "light";
+  applyTheme();
+}
+if (window.matchMedia) {
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (state.theme === "system") applyTheme(); });
+}
+
+// ---------- 侧边栏收起 ----------
+function applySidebar() {
+  const app = $("#appView");
+  if (app) app.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
+  try { localStorage.setItem("wi_sidebar_collapsed", state.sidebarCollapsed ? "1" : "0"); } catch {}
+}
 
 // ---------- 登录 ----------
 function showLogin() {
@@ -67,15 +135,23 @@ async function doLogout() {
 async function boot() {
   if (!state.me) state.me = await api("/api/me");
   showApp();
-  $("#whoName").textContent = state.me.username;
-  $("#whoRole").textContent = state.me.role === "admin" ? "管理员" : state.me.role === "editor" ? "编辑" : state.me.role === "custom" ? "自定义" : "只读";
+  applyTheme();
+  applySidebar();
+  $("#whoName").textContent = state.me.username + (state.me.displayName ? `（${state.me.displayName}）` : "");
+  $("#whoRole").textContent = ROLE_LABELS[state.me.role] || state.me.role;
   $("#whoRole").className = "role " + state.me.role;
-  // 按权限显示操作按钮
   document.querySelectorAll("[data-admin-only]").forEach((el) => el.classList.toggle("hidden", !can("channels.manage")));
   document.querySelectorAll(".tabs .tab[data-perm]").forEach((el) => el.classList.toggle("hidden", !can(el.dataset.perm)));
+  // 如果当前 tab 没权限，回到消息页
+  const activeTab = document.querySelector(`.tabs .tab[data-tab="${state.tab}"]`);
+  if (activeTab && activeTab.classList.contains("hidden")) state.tab = "inbox";
   state.channels = (await api("/api/channels")).channels;
   renderChannels();
   if (!state.channelId && state.channels.length) state.channelId = state.channels[0].id;
+  if (state.channels.length && !state.channels.find((c) => c.id === state.channelId)) state.channelId = state.channels[0].id;
+  if (can("ai.chat")) {
+    try { await loadAiProviders(); } catch {}
+  }
   await refreshAll();
 }
 
@@ -83,7 +159,7 @@ async function boot() {
 function renderChannels() {
   const el = $("#channelList");
   if (!state.channels.length) {
-    el.innerHTML = `<div class="muted" style="padding:8px 4px">还没有通道。${isAdmin() ? "点击“+ 新建”创建一个。" : "等待管理员创建。"}</div>`;
+    el.innerHTML = `<div class="muted" style="padding:8px 4px">还没有通道。${can("channels.manage") ? "点击“+ 新建”创建一个。" : "等待管理员创建。"}</div>`;
     return;
   }
   el.innerHTML = state.channels.map((c) => `
@@ -104,11 +180,12 @@ function currentChannel() {
   return state.channels.find((c) => c.id === state.channelId);
 }
 
-// ---------- 刷新当前通道 ----------
+// ---------- 刷新当前 tab ----------
 async function refreshAll() {
   const ch = currentChannel();
-  if (state.tab === "users") { renderUsersTab(); return; }
-  if (state.tab === "audit") { renderAuditTab(); return; }
+  if (state.tab === "chat") { $("#pageTitle").textContent = "对话"; await renderChatTab(); return; }
+  if (state.tab === "users") { $("#pageTitle").textContent = "账号与权限"; renderUsersTab(); return; }
+  if (state.tab === "audit") { $("#pageTitle").textContent = "审计日志"; renderAuditTab(); return; }
   if (!ch) {
     $("#inboxEmpty").classList.remove("hidden");
     $("#inboxWrap").classList.add("hidden");
@@ -208,7 +285,7 @@ function renderMessages() {
         <span>${fmtTime(m.receivedAt)}</span>
         ${m.isRead ? "" : `<span class="pill blue">未读</span>`}
         <span class="pill">${esc((m.contentType || "text/plain").split(";")[0])}</span>
-        ${m.attachments?.length ? `<span class="pill">📎 ${m.attachments.length}</span>` : ""}
+        ${m.attachments?.length ? `<span class="pill">附件 ${m.attachments.length}</span>` : ""}
       </div>
       <div class="body">${body}</div>
       ${atts ? `<div class="atts">${atts}</div>` : ""}
@@ -355,7 +432,6 @@ function renderStorageSection(ch) {
   const types = storageOptions();
   const cur = ch.storageType || "disabled";
   const sc = ch.storageConfig || {};
-  const envD = state.me.storage?.envDefaults || {};
   return `
     <div class="card">
       <h3>图片 / 附件存储策略</h3>
@@ -411,7 +487,7 @@ function renderStorageDetail(ch) {
   el.innerHTML = html;
 }
 
-function collectStorageConfig(ch) {
+function collectStorageConfig() {
   const type = $("#chStorageType").value;
   const sc = {};
   const val = (id) => { const e = $(id); return e && e.value ? e.value.trim() : undefined; };
@@ -453,7 +529,7 @@ function renderSetup() {
       <div class="row" style="margin-top:12px">
         ${admin ? `<button class="btn primary shrink" id="saveChannel">保存通道</button>
         <button class="btn shrink" id="rotateSecret">重新生成密钥</button>
-        <button class="btn danger shrink" id="deleteChannel">删除通道</button>` : `<span class="muted">只读账号不能修改通道设置</span>`}
+        <button class="btn danger shrink" id="deleteChannel">删除通道</button>` : `<span class="muted">当前账号没有 channels.manage 权限，不能修改通道设置。</span>`}
       </div>
       <p class="muted" style="margin:10px 0 0">接收地址：<code>${esc(baseUrl())}/hooks/${esc(ch.slug)}</code></p>
     </div>
@@ -484,7 +560,7 @@ function renderSetup() {
   ]
 }</pre></div>
       <p class="muted" style="margin:10px 0 0">也支持 <code>multipart/form-data</code>：文件放在 <code>file</code>/<code>files</code>/<code>image</code> 字段，其余字段（userId/content）作为消息字段。</p>
-    </div>` : admin ? "" : `<div class="notice">发送端代码与通道密钥仅管理员可见。</div>`}
+    </div>` : admin ? "" : `<div class="notice">发送端代码与通道密钥需要 channels.manage 权限（管理员/编辑账号）。</div>`}
   `;
 
   if (admin) {
@@ -594,16 +670,7 @@ function openNewChannel() {
   };
 }
 
-// ---------- 账号与权限 / 审计日志 ----------
-const ROLE_LABELS = { admin: "管理员", editor: "编辑", viewer: "只读", custom: "自定义" };
-const PERM_LABELS = {
-  "messages.read": "查看消息/附件",
-  "messages.write": "标记已读/删除消息",
-  "channels.manage": "管理通道/密钥/存储",
-  "users.manage": "管理账号与权限",
-  "audit.read": "查看审计日志",
-};
-
+// ---------- 账号与权限 ----------
 async function renderUsersTab() {
   const el = $("#tab-users");
   if (!can("users.manage")) { el.innerHTML = `<div class="notice">需要 users.manage 权限。</div>`; return; }
@@ -727,6 +794,7 @@ function openEditUser(username) {
   };
 }
 
+// ---------- 审计日志 ----------
 async function renderAuditTab() {
   const el = $("#tab-audit");
   if (!can("audit.read")) { el.innerHTML = `<div class="notice">需要 audit.read 权限。</div>`; return; }
@@ -745,14 +813,645 @@ async function renderAuditTab() {
   }
 }
 
+// =====================================================================
+// 设置弹窗：外观 / AI 提供商 / 账号
+// =====================================================================
+function openSettings() {
+  const modal = $("#settingsModal");
+  modal.style.display = "flex";
+  renderSettings();
+}
+function closeSettings() {
+  $("#settingsModal").style.display = "none";
+  state.ai.editingProviderId = null;
+}
+
+function renderSettings() {
+  const body = $("#settingsBody");
+  if (!body) return;
+  const canManageAi = can("ai.manage");
+  const canChat = can("ai.chat");
+  const providers = state.ai.providers || [];
+  const editing = state.ai.editingProviderId ? providers.find((p) => p.id === state.ai.editingProviderId) : null;
+  body.innerHTML = `
+    <div class="settings-section">
+      <h4>外观</h4>
+      <div class="seg" id="themeSeg">
+        ${["light", "dark", "system"].map((m) => `<button data-theme-mode="${m}" class="${state.theme === m ? "active" : ""}">${THEME_LABELS[m]}</button>`).join("")}
+      </div>
+      <p class="muted" style="margin:8px 0 0">也可以在右上角按钮循环切换。选择会保存在当前浏览器。</p>
+    </div>
+
+    <div class="settings-section">
+      <h4>AI 提供商（用于「对话」功能）</h4>
+      ${!canChat && !canManageAi ? `<div class="notice">当前账号没有 ai.chat / ai.manage 权限。</div>` : `
+        ${!canManageAi ? `<div class="notice">只有具备 ai.manage 权限的账号（管理员）才能添加/修改提供商。</div>` : ""}
+        <div id="providerList">
+          ${providers.length ? providers.map((p) => `
+            <div class="userrow" style="cursor:default;margin-bottom:6px">
+              <span style="min-width:0">
+                <b>${esc(p.name)}</b>
+                <span class="tag">${esc(p.type)}</span>
+                ${p.enabled ? "" : `<span class="tag off">已禁用</span>`}
+                <span class="muted" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.baseUrl || "(默认地址)")}</span>
+              </span>
+              <span style="min-width:0;text-align:right">
+                <span class="muted" style="display:block">模型：${esc((p.models || []).join("、") || "未配置")}</span>
+                <span class="muted">密钥：${p.hasKey ? "已保存 " + esc(p.keyHint) : "未设置"}</span>
+              </span>
+              ${canManageAi ? `<span style="flex:0 0 auto;display:flex;gap:4px">
+                <button class="btn small" data-edit-provider="${esc(p.id)}">编辑</button>
+                <button class="btn small" data-test-provider="${esc(p.id)}">测试</button>
+                <button class="btn small danger" data-del-provider="${esc(p.id)}">删除</button>
+              </span>` : ""}
+            </div>`).join("") : `<div class="muted" style="margin-bottom:8px">还没有 AI 提供商。</div>`}
+        </div>
+
+        ${canManageAi ? `
+        <div class="card" style="margin-top:10px">
+          <h4 id="provFormTitle" style="margin:0 0 8px">${editing ? `编辑提供商：${esc(editing.name)}` : "新增 AI 提供商"}</h4>
+          <div class="row">
+            <label>名称<input class="field" id="pvName" value="${esc(editing?.name || "")}" placeholder="如 OpenAI / DeepSeek / OpenRouter"></label>
+            <label>类型
+              <select class="field" id="pvType">
+                <option value="openai" ${editing?.type !== "anthropic" ? "selected" : ""}>OpenAI 兼容（OpenAI、DeepSeek、OpenRouter、Ollama、硅基流动…）</option>
+                <option value="anthropic" ${editing?.type === "anthropic" ? "selected" : ""}>Anthropic（Claude）</option>
+              </select>
+            </label>
+          </div>
+          <label>接口地址（Base URL，留空用默认）
+            <input class="field" id="pvBaseUrl" value="${esc(editing?.baseUrl || "")}" placeholder="OpenAI 默认 https://api.openai.com/v1；Anthropic 默认 https://api.anthropic.com">
+          </label>
+          <label>API Key（${editing ? "留空表示不修改" : "可留空（如本地 Ollama）"}）
+            <input class="field" id="pvApiKey" type="password" placeholder="${editing?.hasKey ? "已保存 " + esc(editing.keyHint) : "sk-..."}" autocomplete="off">
+          </label>
+          <label>模型列表（每行一个）
+            <textarea class="field" id="pvModels" rows="3" placeholder="gpt-4o-mini&#10;deepseek-chat">${esc((editing?.models || []).join("\n"))}</textarea>
+          </label>
+          <div class="row">
+            <button class="btn primary shrink" id="pvSave">${editing ? "保存修改" : "添加提供商"}</button>
+            <button class="btn shrink" id="pvReset">${editing ? "取消编辑" : "清空表单"}</button>
+            <span class="muted shrink" id="pvTestResult"></span>
+          </div>
+        </div>` : ""}
+      `}
+    </div>
+
+    <div class="settings-section">
+      <h4>账号</h4>
+      <div class="row">
+        <span>当前账号：<code>${esc(state.me?.username || "")}</code> <span class="tag role-${esc(state.me?.role || "")}">${esc(ROLE_LABELS[state.me?.role] || state.me?.role || "")}</span></span>
+        <button class="btn small shrink" id="settingsLogout">退出登录</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">权限：${(state.me?.permissions || []).map((p) => `<span class="tag">${esc(PERM_LABELS[p] || p)}</span>`).join("")}</p>
+    </div>
+  `;
+
+  // 外观
+  body.querySelectorAll("#themeSeg button").forEach((b) => b.addEventListener("click", () => {
+    setTheme(b.dataset.themeMode);
+    body.querySelectorAll("#themeSeg button").forEach((x) => x.classList.toggle("active", x.dataset.themeMode === b.dataset.themeMode));
+  }));
+
+  const logoutBtn = $("#settingsLogout");
+  if (logoutBtn) logoutBtn.onclick = async () => { closeSettings(); await doLogout(); };
+
+  if (!canManageAi) return;
+  body.querySelectorAll("[data-edit-provider]").forEach((b) => b.addEventListener("click", () => {
+    state.ai.editingProviderId = b.dataset.editProvider;
+    renderSettings();
+  }));
+  body.querySelectorAll("[data-test-provider]").forEach((b) => b.addEventListener("click", async () => {
+    const out = $("#pvTestResult");
+    if (out) out.textContent = "测试中…";
+    try {
+      const r = await api(`/api/ai/providers/${encodeURIComponent(b.dataset.testProvider)}/test`, { method: "POST" });
+      const msg = r.ok ? `连接成功，可用模型 ${r.models.length} 个${r.models.length ? "：" + r.models.slice(0, 8).join("、") : ""}` : `测试失败：${r.error || ("HTTP " + r.status)}`;
+      if (out) out.textContent = msg;
+      else alert(msg);
+    } catch (e) { if (out) out.textContent = "测试失败：" + e.message; else alert(e.message); }
+  }));
+  body.querySelectorAll("[data-del-provider]").forEach((b) => b.addEventListener("click", async () => {
+    const p = providers.find((x) => x.id === b.dataset.delProvider);
+    if (!confirm(`确定删除 AI 提供商「${p?.name || ""}」？`)) return;
+    try { await api(`/api/ai/providers/${encodeURIComponent(b.dataset.delProvider)}`, { method: "DELETE" }); await loadAiProviders(); renderSettings(); renderChatIfVisible(); }
+    catch (e) { alert(e.message); }
+  }));
+
+  const pvReset = $("#pvReset");
+  if (pvReset) pvReset.onclick = () => { state.ai.editingProviderId = null; renderSettings(); };
+  const pvSave = $("#pvSave");
+  if (pvSave) pvSave.onclick = async () => {
+    const name = $("#pvName").value.trim();
+    if (!name) { alert("请填写提供商名称"); return; }
+    const payload = {
+      name,
+      type: $("#pvType").value,
+      baseUrl: $("#pvBaseUrl").value.trim(),
+      models: $("#pvModels").value,
+    };
+    const key = $("#pvApiKey").value;
+    if (key) payload.apiKey = key;
+    try {
+      if (state.ai.editingProviderId) {
+        await api(`/api/ai/providers/${encodeURIComponent(state.ai.editingProviderId)}`, { method: "PATCH", body: JSON.stringify(payload) });
+      } else {
+        await api("/api/ai/providers", { method: "POST", body: JSON.stringify(payload) });
+      }
+      state.ai.editingProviderId = null;
+      await loadAiProviders();
+      renderSettings();
+      renderChatIfVisible();
+    } catch (e) { alert(e.message); }
+  };
+}
+
+// =====================================================================
+// 对话（网页 Agent 模式）
+// =====================================================================
+const SUMMARY_PROMPT = "请总结当前 AI 可见通道的 Webhook 消息：先按通道分组，再按用户（userId）分组，列出每个用户的核心问题/诉求、重复出现的问题主题，以及建议我优先处理的事项。保留关键原文或链接。";
+const MAX_CHAT_IMAGE_BYTES = 3 * 1024 * 1024;
+const MAX_CHAT_ATTACHMENTS = 4;
+
+async function loadAiProviders() {
+  const data = await api("/api/ai/providers");
+  state.ai.providers = data.providers || [];
+  state.ai.providersLoaded = true;
+  const sel = state.ai.selectedProviderId;
+  let provider = state.ai.providers.find((p) => p.id === sel) || state.ai.providers.find((p) => p.enabled) || state.ai.providers[0];
+  if (provider) {
+    state.ai.selectedProviderId = provider.id;
+    if (!provider.models.includes(state.ai.selectedModel)) {
+      state.ai.selectedModel = provider.models[0] || "";
+    }
+  } else {
+    state.ai.selectedProviderId = "";
+    state.ai.selectedModel = "";
+  }
+  try {
+    localStorage.setItem("wi_ai_provider", state.ai.selectedProviderId || "");
+    localStorage.setItem("wi_ai_model", state.ai.selectedModel || "");
+  } catch {}
+  return data;
+}
+
+function selectedProvider() {
+  return state.ai.providers.find((p) => p.id === state.ai.selectedProviderId);
+}
+
+function chatChannelIds() {
+  if (state.ai.channelIds === null) {
+    const stored = loadJson("wi_ai_channels");
+    if (Array.isArray(stored)) {
+      const valid = new Set(state.channels.map((c) => c.id));
+      state.ai.channelIds = stored.filter((id) => valid.has(id));
+    } else {
+      state.ai.channelIds = state.channels.map((c) => c.id); // 默认全部通道可见
+    }
+  } else {
+    const valid = new Set(state.channels.map((c) => c.id));
+    state.ai.channelIds = state.ai.channelIds.filter((id) => valid.has(id));
+  }
+  return state.ai.channelIds;
+}
+
+async function refreshContextPreview() {
+  if (!can("ai.chat")) return;
+  const ids = chatChannelIds();
+  const params = new URLSearchParams({ channel_ids: ids.join(","), limit: String(state.ai.settings.contextMessages || 50) });
+  try {
+    state.ai.contextPreview = await api("/api/ai/context-preview?" + params.toString());
+  } catch { state.ai.contextPreview = null; }
+  if (state.tab === "chat") renderChatChannels();
+}
+
+function renderChatIfVisible() {
+  if (state.tab === "chat") { renderChatChannels(); renderChatMessages(); renderChatAttachments(); updateChatComposerLabels(); }
+}
+
+async function renderChatTab() {
+  if (!can("ai.chat")) return;
+  if (!state.ai.providersLoaded) await loadAiProviders();
+  chatChannelIds();
+  await refreshContextPreview();
+  renderChatChannels();
+  renderChatMessages();
+  renderChatAttachments();
+  updateChatComposerLabels();
+  await refreshConversationList();
+}
+
+async function refreshConversationList() {
+  try {
+    const data = await api("/api/ai/conversations");
+    state.ai.conversations = data.conversations || [];
+    renderConversationList();
+  } catch {}
+}
+
+function renderConversationList() {
+  const el = $("#convList");
+  if (!el) return;
+  if (!state.ai.conversations.length) {
+    el.innerHTML = `<div class="muted" style="padding:6px 4px">还没有历史对话。</div>`;
+    return;
+  }
+  el.innerHTML = state.ai.conversations.map((c) => `
+    <div class="conv-item ${c.id === state.ai.conversationId ? "active" : ""}" data-cid="${esc(c.id)}">
+      <span class="t" title="${esc(c.title)}">${esc(c.title || "新对话")}</span>
+      <button class="btn small danger" data-del-conv="${esc(c.id)}" title="删除该对话" style="padding:1px 6px">×</button>
+    </div>`).join("");
+  el.querySelectorAll(".conv-item").forEach((n) => n.addEventListener("click", async (ev) => {
+    if (ev.target.closest("[data-del-conv]")) return;
+    await openConversation(n.dataset.cid);
+  }));
+  el.querySelectorAll("[data-del-conv]").forEach((b) => b.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    if (!confirm("确定删除这个对话？")) return;
+    try {
+      await api(`/api/ai/conversations/${encodeURIComponent(b.dataset.delConv)}`, { method: "DELETE" });
+      if (state.ai.conversationId === b.dataset.delConv) newConversation();
+      await refreshConversationList();
+    } catch (e) { alert(e.message); }
+  }));
+}
+
+async function openConversation(id) {
+  if (state.ai.sending) return;
+  try {
+    const data = await api(`/api/ai/conversations/${encodeURIComponent(id)}`);
+    const conv = data.conversation;
+    state.ai.conversationId = conv.id;
+    state.ai.messages = data.messages || [];
+    state.ai.attachments = [];
+    if (conv.providerId && state.ai.providers.some((p) => p.id === conv.providerId)) state.ai.selectedProviderId = conv.providerId;
+    else { const p = selectedProvider(); if (p) state.ai.selectedProviderId = p.id; }
+    const prov = selectedProvider();
+    if (conv.model && (!prov || prov.models.includes(conv.model))) state.ai.selectedModel = conv.model;
+    else if (prov) state.ai.selectedModel = prov.models[0] || "";
+    state.ai.channelIds = Array.isArray(conv.channelIds) ? conv.channelIds : [];
+    state.ai.settings = { ...state.ai.settings, ...(conv.settings || {}) };
+    persistAiPrefs();
+    await refreshContextPreview();
+    renderConversationList();
+    renderChatChannels();
+    renderChatMessages();
+    renderChatAttachments();
+    updateChatComposerLabels();
+  } catch (e) { alert(e.message); }
+}
+
+function persistAiPrefs() {
+  try {
+    localStorage.setItem("wi_ai_provider", state.ai.selectedProviderId || "");
+    localStorage.setItem("wi_ai_model", state.ai.selectedModel || "");
+  } catch {}
+  saveJson("wi_ai_channels", state.ai.channelIds || []);
+  saveJson("wi_ai_settings", state.ai.settings);
+}
+
+function newConversation() {
+  if (state.ai.sending) return;
+  state.ai.conversationId = null;
+  state.ai.messages = [];
+  state.ai.attachments = [];
+  persistAiPrefs();
+  renderConversationList();
+  renderChatMessages();
+  renderChatAttachments();
+  updateChatComposerLabels();
+}
+
+function renderChatChannels() {
+  const el = $("#chatChannels");
+  if (!el) return;
+  if (!state.channels.length) {
+    el.innerHTML = `<span class="muted">还没有通道：AI 看不到任何 Webhook 消息。</span>`;
+    return;
+  }
+  const selected = new Set(chatChannelIds());
+  const prev = state.ai.contextPreview;
+  el.innerHTML = `<span class="muted">AI 可见通道：</span>` + state.channels.map((c) => `
+    <label class="chip ${selected.has(c.id) ? "on" : ""}" data-chip="${esc(c.id)}">
+      <input type="checkbox" data-channel="${esc(c.id)}" ${selected.has(c.id) ? "checked" : ""}> ${esc(c.name)}
+    </label>`).join("") + `
+    <span class="muted" id="ctxHint">${prev ? `将加载最近 ${prev.count} 条消息` : ""}</span>`;
+  el.querySelectorAll("input[data-channel]").forEach((cb) => cb.addEventListener("change", async () => {
+    const set = new Set(chatChannelIds());
+    if (cb.checked) set.add(cb.dataset.channel); else set.delete(cb.dataset.channel);
+    state.ai.channelIds = [...set];
+    persistAiPrefs();
+    await refreshContextPreview();
+    renderChatChannels();
+    if (state.ai.conversationId) {
+      try { await api(`/api/ai/conversations/${encodeURIComponent(state.ai.conversationId)}`, { method: "PATCH", body: JSON.stringify({ channelIds: state.ai.channelIds }) }); } catch {}
+    }
+  }));
+}
+
+function updateChatComposerLabels() {
+  const p = selectedProvider();
+  const pb = $("#providerBtn");
+  const mb = $("#modelBtn");
+  if (pb) pb.textContent = (p ? p.name : "提供商") + " ▾";
+  if (mb) mb.textContent = (state.ai.selectedModel || "模型") + " ▾";
+  const hint = $("#chatModelHint");
+  if (hint) {
+    const ctx = state.ai.contextPreview;
+    hint.textContent = p ? `${p.name} · ${state.ai.selectedModel || "未选模型"}${ctx ? ` · 可见 ${ctx.count} 条消息` : ""}` : "请先在「设置」里添加 AI 提供商";
+  }
+  const sendBtn = $("#sendBtn");
+  if (sendBtn) sendBtn.disabled = state.ai.sending;
+}
+
+function renderChatAttachments() {
+  const el = $("#chatAttachments");
+  if (!el) return;
+  el.innerHTML = state.ai.attachments.map((a) => `
+    <span class="chat-att">
+      <img src="${esc(a.url)}" alt="">
+      <span title="${esc(a.filename)}">${esc(a.filename)} · ${Math.round((a.size || 0) / 1024)} KB</span>
+      <button data-remove-att="${esc(a.id)}" title="移除">×</button>
+    </span>`).join("");
+  el.querySelectorAll("[data-remove-att]").forEach((b) => b.addEventListener("click", () => {
+    state.ai.attachments = state.ai.attachments.filter((x) => x.id !== b.dataset.removeAtt);
+    renderChatAttachments();
+  }));
+}
+
+function renderChatMessages() {
+  const el = $("#chatMessages");
+  if (!el) return;
+  if (!state.ai.messages.length) {
+    el.innerHTML = `<div class="empty">开始和 AI 对话吧。AI 可以查看你在上方勾选的通道里的 Webhook 消息；点左下角「＋」可以上传截图或调整上下文 / 最大 Token。</div>`;
+    return;
+  }
+  el.innerHTML = state.ai.messages.map((m, idx) => renderChatMessage(m, idx)).join("");
+  el.scrollTop = el.scrollHeight;
+}
+
+function renderChatMessage(m, idx) {
+  const atts = (m.attachments || []).map((a) => `<img class="att-img" src="${esc(a.url)}" alt="${esc(a.filename || "")}" loading="lazy">`).join("");
+  if (m.role === "user") {
+    return `<div class="chat-msg user" data-idx="${idx}">
+      <div class="chat-msg-head"><span>我</span><span>${fmtTime(m.createdAt)}</span></div>
+      <div class="chat-bubble">${esc(m.content)}${atts ? `<div>${atts}</div>` : ""}</div>
+    </div>`;
+  }
+  const thinking = m.reasoning
+    ? `<details class="thinking" ${m.streaming ? "open" : ""}><summary>思考过程</summary><pre>${esc(m.reasoning)}</pre></details>`
+    : "";
+  const body = m.streaming && !m.content ? `<span class="muted">思考中…</span>` : `<div class="md">${md(m.content || "")}</div>`;
+  const error = m.error ? `<div class="chat-error">错误：${esc(m.error)}</div>` : "";
+  const usage = m.usage && (m.usage.total_tokens || m.usage.input_tokens)
+    ? `<div class="chat-usage">tokens：${esc(JSON.stringify(m.usage))}</div>` : "";
+  return `<div class="chat-msg assistant" data-idx="${idx}" data-mid="${esc(m.id ?? "")}">
+    <div class="chat-msg-head"><span>AI</span>${m.model ? `<span>${esc(m.model)}</span>` : ""}<span>${fmtTime(m.createdAt)}</span></div>
+    <div class="chat-bubble">${thinking}<div class="chat-content">${body}</div>${error}${usage}</div>
+  </div>`;
+}
+
+// 流式输出时只更新最后一条 assistant 气泡，避免整列表重绘
+let chatRenderTimer = null;
+function scheduleChatRender() {
+  if (chatRenderTimer) return;
+  chatRenderTimer = requestAnimationFrame(() => {
+    chatRenderTimer = null;
+    const el = $("#chatMessages");
+    if (!el) return;
+    const last = state.ai.messages[state.ai.messages.length - 1];
+    if (!last) return;
+    const idx = state.ai.messages.length - 1;
+    const node = el.querySelector(`.chat-msg[data-idx="${idx}"]`);
+    if (!node) { renderChatMessages(); return; }
+    const html = renderChatMessage(last, idx);
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    node.replaceWith(tmp.firstElementChild);
+    el.scrollTop = el.scrollHeight;
+  });
+}
+
+async function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleChatFiles(files) {
+  for (const file of files) {
+    if (state.ai.attachments.length >= MAX_CHAT_ATTACHMENTS) { alert(`每次最多上传 ${MAX_CHAT_ATTACHMENTS} 张截图`); break; }
+    if (!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) { alert(`不支持的文件类型：${file.name}（只支持 png / jpg / webp / gif）`); continue; }
+    if (file.size > MAX_CHAT_IMAGE_BYTES) {
+      alert(`文件过大：${file.name} 为 ${(file.size / 1024 / 1024).toFixed(2)}MB，最大允许 ${MAX_CHAT_IMAGE_BYTES / 1024 / 1024}MB，不允许上传。`);
+      continue;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const res = await api("/api/ai/attachments", { method: "POST", body: JSON.stringify({ filename: file.name, contentType: file.type, dataUrl }) });
+      state.ai.attachments.push(res.attachment);
+      renderChatAttachments();
+    } catch (e) { alert(`上传失败：${file.name}：${e.message}`); }
+  }
+}
+
+function parseSseBlock(block) {
+  let ev = "message";
+  const dataLines = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) ev = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  }
+  if (!dataLines.length) return null;
+  try { return { ev, data: JSON.parse(dataLines.join("\n")) }; } catch { return null; }
+}
+
+async function sendChat(predefinedText) {
+  if (state.ai.sending) return;
+  if (!can("ai.chat")) { alert("当前账号没有 ai.chat 权限"); return; }
+  const inputEl = $("#chatInput");
+  const message = (predefinedText !== undefined ? predefinedText : inputEl.value).trim();
+  const attachmentIds = state.ai.attachments.map((a) => a.id);
+  if (!message && !attachmentIds.length) return;
+  if (!state.ai.selectedProviderId) { alert("请先在「设置」里添加 AI 提供商"); return; }
+  if (!state.ai.selectedModel) { alert("请先选择模型（在「设置」里为提供商配置模型列表）"); return; }
+
+  const userMsg = { id: null, role: "user", content: message, attachments: state.ai.attachments.slice(), reasoning: "", error: "", createdAt: Date.now() };
+  const assistantMsg = { id: null, role: "assistant", content: "", reasoning: "", streaming: true, error: "", createdAt: Date.now(), model: state.ai.selectedModel };
+  state.ai.messages.push(userMsg);
+  state.ai.messages.push(assistantMsg);
+  state.ai.sending = true;
+  state.ai.attachments = [];
+  if (predefinedText === undefined) inputEl.value = "";
+  renderChatAttachments();
+  renderChatMessages();
+  updateChatComposerLabels();
+
+  const body = {
+    conversationId: state.ai.conversationId || undefined,
+    providerId: state.ai.selectedProviderId,
+    model: state.ai.selectedModel,
+    message,
+    attachmentIds,
+    channelIds: chatChannelIds(),
+    settings: state.ai.settings,
+  };
+
+  try {
+    const res = await fetch("/api/ai/chat", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 401) { showLogin(); throw new Error("unauthorized"); }
+    const ct = res.headers.get("content-type") || "";
+    if (!res.ok || !ct.includes("text/event-stream")) {
+      const j = await res.json().catch(() => ({}));
+      assistantMsg.error = j.error || `HTTP ${res.status}`;
+      assistantMsg.streaming = false;
+      if (j.conversationId) state.ai.conversationId = j.conversationId;
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const evt = parseSseBlock(block);
+        if (!evt) continue;
+        const { ev, data } = evt;
+        if (ev === "meta") {
+          state.ai.conversationId = data.conversationId;
+          userMsg.id = data.userMessageId;
+          assistantMsg.id = data.assistantMessageId;
+          state.ai.contextPreview = { ...(state.ai.contextPreview || {}), count: data.contextCount };
+        } else if (ev === "delta") {
+          if (data.reasoning) assistantMsg.reasoning += data.reasoning;
+          if (data.text) assistantMsg.content += data.text;
+          scheduleChatRender();
+        } else if (ev === "done") {
+          assistantMsg.content = data.content || "";
+          assistantMsg.reasoning = data.reasoning || "";
+          assistantMsg.usage = data.usage || {};
+          assistantMsg.streaming = false;
+        } else if (ev === "error") {
+          assistantMsg.error = data.error || "AI 返回错误";
+          assistantMsg.streaming = false;
+        }
+      }
+    }
+    assistantMsg.streaming = false;
+  } catch (e) {
+    if (!assistantMsg.error) assistantMsg.error = e.message || String(e);
+    assistantMsg.streaming = false;
+  } finally {
+    state.ai.sending = false;
+    renderChatMessages();
+    updateChatComposerLabels();
+    refreshConversationList().catch(() => {});
+    refreshContextPreview().then(() => { if (state.tab === "chat") renderChatChannels(); }).catch(() => {});
+  }
+}
+
+function openProviderMenu() {
+  const menu = $("#providerMenu");
+  const modelMenu = $("#modelMenu");
+  modelMenu.classList.add("hidden");
+  if (!menu.classList.contains("hidden")) { menu.classList.add("hidden"); return; }
+  if (!state.ai.providers.length) {
+    menu.innerHTML = `<div class="menu-item" id="noProviderItem">还没有 AI 提供商，点击去设置</div>`;
+    menu.classList.remove("hidden");
+    $("#noProviderItem").onclick = () => { menu.classList.add("hidden"); openSettings(); };
+    return;
+  }
+  menu.innerHTML = state.ai.providers.map((p) => `
+    <div class="menu-item ${p.id === state.ai.selectedProviderId ? "active" : ""}" data-pid="${esc(p.id)}">
+      ${esc(p.name)} <span class="muted">· ${esc(p.type)}${p.enabled ? "" : " · 已禁用"}</span>
+    </div>`).join("");
+  menu.classList.remove("hidden");
+  menu.querySelectorAll("[data-pid]").forEach((n) => n.addEventListener("click", () => {
+    const p = state.ai.providers.find((x) => x.id === n.dataset.pid);
+    state.ai.selectedProviderId = p.id;
+    if (!p.models.includes(state.ai.selectedModel)) state.ai.selectedModel = p.models[0] || "";
+    persistAiPrefs();
+    menu.classList.add("hidden");
+    updateChatComposerLabels();
+  }));
+}
+
+function openModelMenu() {
+  const menu = $("#modelMenu");
+  const providerMenu = $("#providerMenu");
+  providerMenu.classList.add("hidden");
+  if (!menu.classList.contains("hidden")) { menu.classList.add("hidden"); return; }
+  const p = selectedProvider();
+  if (!p || !p.models.length) {
+    menu.innerHTML = `<div class="menu-item" id="noModelItem">该提供商没有配置模型，去设置里添加</div>`;
+    menu.classList.remove("hidden");
+    $("#noModelItem").onclick = () => { menu.classList.add("hidden"); openSettings(); };
+    return;
+  }
+  menu.innerHTML = p.models.map((m) => `<div class="menu-item ${m === state.ai.selectedModel ? "active" : ""}" data-model="${esc(m)}">${esc(m)}</div>`).join("");
+  menu.classList.remove("hidden");
+  menu.querySelectorAll("[data-model]").forEach((n) => n.addEventListener("click", () => {
+    state.ai.selectedModel = n.dataset.model;
+    persistAiPrefs();
+    menu.classList.add("hidden");
+    updateChatComposerLabels();
+  }));
+}
+
+function openPlusPopover() {
+  const pop = $("#plusPopover");
+  const open = pop.classList.toggle("hidden") === false;
+  if (open) {
+    $("#setCtx").value = state.ai.settings.contextMessages ?? 50;
+    $("#setHistory").value = state.ai.settings.historyMessages ?? 20;
+    $("#setMaxTokens").value = state.ai.settings.maxTokens ?? 1024;
+    $("#setThinking").checked = !!state.ai.settings.thinking;
+    $("#providerMenu").classList.add("hidden");
+    $("#modelMenu").classList.add("hidden");
+  }
+}
+
+function applyPlusSettings() {
+  const num = (v, min, max, dflt) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return dflt;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+  state.ai.settings = {
+    contextMessages: num($("#setCtx").value, 0, 500, 50),
+    historyMessages: num($("#setHistory").value, 0, 100, 20),
+    maxTokens: num($("#setMaxTokens").value, 64, 8192, 1024),
+    thinking: $("#setThinking").checked,
+  };
+  persistAiPrefs();
+  $("#plusPopover").classList.add("hidden");
+  refreshContextPreview().then(() => { if (state.tab === "chat") renderChatChannels(); }).catch(() => {});
+  if (state.ai.conversationId) {
+    api(`/api/ai/conversations/${encodeURIComponent(state.ai.conversationId)}`, { method: "PATCH", body: JSON.stringify({ settings: state.ai.settings }) }).catch(() => {});
+  }
+}
+
 // ---------- 标签页 ----------
 function switchTab(tab) {
   state.tab = tab;
   document.querySelectorAll(".tabs .tab[data-tab]").forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
-  $("#tab-inbox").classList.toggle("hidden", tab !== "inbox");
-  $("#tab-setup").classList.toggle("hidden", tab !== "setup");
-  $("#tab-users").classList.toggle("hidden", tab !== "users");
-  $("#tab-audit").classList.toggle("hidden", tab !== "audit");
+  ["inbox", "chat", "setup", "users", "audit"].forEach((t) => {
+    const el = $(`#tab-${t}`);
+    if (el) el.classList.toggle("hidden", t !== tab);
+  });
   refreshAll();
 }
 
@@ -761,18 +1460,71 @@ $("#loginBtn").onclick = doLogin;
 $("#loginPass").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
 $("#logoutBtn").onclick = doLogout;
 $("#newChannelBtn").onclick = openNewChannel;
-document.querySelectorAll(".tabs .tab[data-tab]").forEach((t) => t.addEventListener("click", () => {
-  if (!currentChannel()) {
-    // 没有通道时仍允许切换提示
-  }
-  switchTab(t.dataset.tab);
-}));
+$("#themeBtn").onclick = cycleTheme;
+$("#sidebarToggle").onclick = () => { state.sidebarCollapsed = !state.sidebarCollapsed; applySidebar(); };
+$("#settingsBtn").onclick = openSettings;
+$("#settingsClose").onclick = closeSettings;
+$("#settingsModal").addEventListener("click", (e) => { if (e.target.id === "settingsModal") closeSettings(); });
+$("#modalBackdrop").addEventListener("click", (e) => { if (e.target.id === "modalBackdrop") e.target.style.display = "none"; });
+
+document.querySelectorAll(".tabs .tab[data-tab]").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
+
 $("#searchBtn").onclick = async () => { state.q = $("#searchInput").value.trim(); await refreshMessages(); };
 $("#searchInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#searchBtn").click(); });
 $("#clearSearchBtn").onclick = async () => { state.q = ""; $("#searchInput").value = ""; await refreshMessages(); };
 $("#refreshBtn").onclick = async () => { await boot(); };
 
+// 对话事件
+$("#plusBtn").onclick = openPlusPopover;
+$("#uploadBtn").onclick = () => $("#chatFileInput").click();
+$("#chatFileInput").addEventListener("change", async (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  await handleChatFiles(files);
+});
+$("#plusDone").onclick = applyPlusSettings;
+$("#providerBtn").onclick = openProviderMenu;
+$("#modelBtn").onclick = openModelMenu;
+$("#sendBtn").onclick = () => sendChat();
+$("#chatInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
+});
+$("#newConvBtn").onclick = newConversation;
+$("#newConvBtn2").onclick = newConversation;
+$("#summarizeBtn").onclick = () => sendChat(SUMMARY_PROMPT);
+$("#clearConvBtn").onclick = async () => {
+  if (state.ai.sending) return;
+  if (state.ai.conversationId) {
+    if (!confirm("确定清空当前对话的所有消息？")) return;
+    try {
+      await api(`/api/ai/conversations/${encodeURIComponent(state.ai.conversationId)}/clear`, { method: "POST" });
+      state.ai.messages = [];
+      state.ai.attachments = [];
+      renderChatMessages();
+      renderChatAttachments();
+      refreshConversationList();
+    } catch (e) { alert(e.message); }
+  } else {
+    state.ai.messages = [];
+    state.ai.attachments = [];
+    renderChatMessages();
+    renderChatAttachments();
+  }
+};
+
+// 关闭 popover：点击外部
+document.addEventListener("click", (e) => {
+  const pop = $("#plusPopover");
+  if (pop && !pop.classList.contains("hidden") && !e.target.closest("#plusPopover") && !e.target.closest("#plusBtn")) pop.classList.add("hidden");
+  const pm = $("#providerMenu");
+  if (pm && !pm.classList.contains("hidden") && !e.target.closest("#providerMenu") && !e.target.closest("#providerBtn")) pm.classList.add("hidden");
+  const mm = $("#modelMenu");
+  if (mm && !mm.classList.contains("hidden") && !e.target.closest("#modelMenu") && !e.target.closest("#modelBtn")) mm.classList.add("hidden");
+});
+
 (async () => {
+  applyTheme();
+  applySidebar();
   try {
     const res = await fetch("/api/me", { credentials: "same-origin" });
     if (res.ok) { state.me = await res.json(); await boot(); }

@@ -5,11 +5,13 @@
 //   channels.manage   创建/编辑/删除通道、轮换密钥、配置转发与存储策略
 //   users.manage      管理控制台账号、角色与权限
 //   audit.read        查看审计日志
+//   ai.chat            使用「对话」功能（与 AI 对话、让 AI 查看通道消息）
+//   ai.manage          配置 AI 提供商（名称、地址、密钥、模型列表）
 //
 // 角色预设：
 //   admin   全部权限
-//   editor  messages.read + messages.write + channels.manage
-//   viewer  messages.read
+//   editor  messages.read + messages.write + channels.manage + ai.chat
+//   viewer  messages.read + ai.chat（只读，不能改通道/消息/账号）
 //   custom  使用 permissions 字段里的自定义权限组合
 //
 // 账号来源：
@@ -23,12 +25,14 @@ export const ALL_PERMISSIONS = [
   "channels.manage",
   "users.manage",
   "audit.read",
+  "ai.chat",
+  "ai.manage",
 ];
 
 export const ROLE_PERMISSIONS = {
   admin: [...ALL_PERMISSIONS],
-  editor: ["messages.read", "messages.write", "channels.manage"],
-  viewer: ["messages.read"],
+  editor: ["messages.read", "messages.write", "channels.manage", "ai.chat"],
+  viewer: ["messages.read", "ai.chat"],
   custom: [],
 };
 

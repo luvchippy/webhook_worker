@@ -85,3 +85,65 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   detail      TEXT DEFAULT '',
   created_at  INTEGER NOT NULL
 );
+
+-- ============ AI 对话（v3） ============
+
+-- AI 提供商：OpenAI 兼容（含 DeepSeek/OpenRouter/Ollama/硅基流动等）或 Anthropic
+CREATE TABLE IF NOT EXISTS ai_providers (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  type        TEXT NOT NULL DEFAULT 'openai',   -- openai | anthropic
+  base_url    TEXT NOT NULL DEFAULT '',
+  api_key     TEXT NOT NULL DEFAULT '',          -- 只存服务端，API 永不返回原文
+  models      TEXT NOT NULL DEFAULT '[]',       -- JSON 数组：["模型A","模型B"]
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+-- 对话
+CREATE TABLE IF NOT EXISTS ai_conversations (
+  id          TEXT PRIMARY KEY,
+  title       TEXT NOT NULL DEFAULT '新对话',
+  provider_id TEXT NOT NULL DEFAULT '',
+  model       TEXT NOT NULL DEFAULT '',
+  channel_ids TEXT NOT NULL DEFAULT '[]',       -- JSON 数组：AI 可以查看哪些通道的消息
+  settings    TEXT NOT NULL DEFAULT '{}',       -- JSON：{contextMessages, historyMessages, maxTokens, thinking}
+  created_by  TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+-- 对话消息
+CREATE TABLE IF NOT EXISTS ai_messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL,
+  role        TEXT NOT NULL,                    -- user | assistant
+  content     TEXT NOT NULL DEFAULT '',
+  reasoning   TEXT NOT NULL DEFAULT '',          -- 模型思考过程
+  attachment_ids TEXT NOT NULL DEFAULT '[]',    -- JSON 数组：ai_attachments.id
+  provider_id TEXT DEFAULT '',
+  model       TEXT DEFAULT '',
+  usage       TEXT NOT NULL DEFAULT '{}',       -- JSON：token 用量
+  error       TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_msg_conv ON ai_messages(conversation_id, id);
+
+-- 对话里上传的截图/图片（内容按 50 万字符分块存，避开单行大小限制）
+CREATE TABLE IF NOT EXISTS ai_attachments (
+  id          TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL DEFAULT '',
+  filename    TEXT NOT NULL DEFAULT 'image.png',
+  content_type TEXT NOT NULL DEFAULT 'image/png',
+  size        INTEGER NOT NULL DEFAULT 0,        -- 解码后的字节数
+  chunks      INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_attachment_chunks (
+  attachment_id TEXT NOT NULL,
+  idx         INTEGER NOT NULL,
+  data        TEXT NOT NULL,                    -- base64 文本分块
+  PRIMARY KEY (attachment_id, idx)
+);

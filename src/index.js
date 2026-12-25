@@ -2,6 +2,7 @@
 // 路由：
 //   POST /hooks/:slug             Webhook 接收（HMAC 签名，无需登录）
 //   GET  /api/*                   控制台 API（需登录，除 /api/login）
+//   GET  /api/ai/*                AI 对话、提供商、对话记录、截图附件
 //   GET  /                        控制台页面（[assets] 配置处理 client/ 目录）
 
 import { json } from "./util.js";
@@ -10,6 +11,10 @@ import {
   requireAuth, handleLogin, handleLogout, handleMe, handleChannels, handleRotateSecret,
   handleMessages, handleMessageAction, handleAttachment, handleFile, handleAudit, handleUsers,
 } from "./api.js";
+import {
+  handleAiProviders, handleAiConversations, handleAiContextPreview, handleAiAttachments,
+} from "./ai-api.js";
+import { runChat } from "./ai.js";
 
 export default {
   async fetch(request, env, ctx) {
@@ -37,6 +42,18 @@ export default {
         if (path === "/api/messages" && request.method === "GET") return await handleMessages(env, request, user);
         if (path === "/api/audit" && request.method === "GET") return await handleAudit(env, user);
         if (path === "/api/users" || path === "/api/users/") return await handleUsers(env, request, user);
+
+        // ---- AI ----
+        if (path === "/api/ai/chat" && request.method === "POST") {
+          if (!(user.permissions || []).includes("ai.chat")) return json({ ok: false, error: "forbidden: 需要权限 ai.chat" }, 403);
+          let body;
+          try { body = await request.json(); } catch { return json({ ok: false, error: "invalid json" }, 400); }
+          return await runChat(env, user, body);
+        }
+        if (path.startsWith("/api/ai/providers")) return await handleAiProviders(env, request, user);
+        if (path.startsWith("/api/ai/conversations")) return await handleAiConversations(env, request, user);
+        if (path === "/api/ai/context-preview" && request.method === "GET") return await handleAiContextPreview(env, request, user);
+        if (path.startsWith("/api/ai/attachments")) return await handleAiAttachments(env, request, user);
 
         let m;
         if ((m = path.match(/^\/api\/channels\/([^/]+)\/rotate-secret$/)) && request.method === "POST") {
