@@ -1,0 +1,47 @@
+name = "webhook-inbox"
+main = "src/index.js"
+compatibility_date = "2026-12-25"
+compatibility_flags = ["nodejs_compat"]
+
+# 静态控制台页面（client/ 目录）
+[assets]
+directory = "./client"
+binding = "ASSETS"
+
+# D1 数据库：先 `wrangler d1 create webhook_inbox`，把输出的 database_id 填进来
+[[d1_databases]]
+binding = "DB"
+database_name = "webhook_inbox"
+database_id = "a5762d63-054b-4c18-b9a2-b2c490e33478"
+
+# R2 存储桶（可选，仅当某个通道选择 r2 图片存储策略时才需要）：
+# 先 `wrangler r2 bucket create webhook-inbox-files`，再取消下面注释
+# [[r2_buckets]]
+# binding = "BUCKET"
+# bucket_name = "webhook-inbox-files"
+
+[vars]
+# 非敏感默认值。密码/Token 不要写这里！
+# 图片/附件默认策略：disabled = 不启用（默认）。可在控制台按通道切换为 r2/telegram/huggingface/custom
+STORAGE_TYPE = "disabled"
+# HuggingFace 默认目录
+HF_PATH = "webhook-inbox"
+
+# ─────────────────────────────────────────────────────────────
+# 部署前用 `wrangler secret put NAME` 或 Cloudflare Dashboard → Variables and Secrets 设置：
+#
+# 【登录账号（兜底，永远可用；管理员也可在控制台创建更多账号）】
+#   ADMIN_USERNAME / ADMIN_PASSWORD      唯一管理员账号
+#   VIEWER_USERNAME / VIEWER_PASSWORD   （可选）初始只读账号
+#   USERS_JSON                           （可选）{"alice":"pass1","bob":"pass2"}
+#
+# 【图片存储策略（可选，默认 disabled 不启用）】
+#   TELEGRAM_BOT_TOKEN / TELEGRAM_STORAGE_CHAT_ID   telegram 策略（或 TELEGRAM_CHAT_ID）
+#   HF_TOKEN / HF_DATASET_REPO                      huggingface 策略（如 user/webhook-images）
+#   CUSTOM_STORAGE_URL / CUSTOM_STORAGE_AUTH        custom 策略（你的图床上传接口）
+#   CUSTOM_STORAGE_FIELD / CUSTOM_STORAGE_RESULT_PATH
+#
+# 【消息转发（可选）】
+#   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID   转发到 Telegram
+#   RESEND_API_KEY / MAIL_FROM / MAIL_TO    转发到邮箱（Resend）
+# ─────────────────────────────────────────────────────────────

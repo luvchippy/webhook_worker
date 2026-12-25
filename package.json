@@ -1,0 +1,18 @@
+{
+  "name": "webhook-inbox",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "多站点 Webhook 统一收件箱（Cloudflare Worker + D1 + 可选 R2/Telegram/HuggingFace/自建图床）",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "db:init": "wrangler d1 execute webhook_inbox --remote --file=./schema.sql",
+    "db:init:local": "wrangler d1 execute webhook_inbox --local --file=./schema.sql",
+    "test": "node scripts/test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
