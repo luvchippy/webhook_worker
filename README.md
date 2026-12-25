@@ -35,7 +35,13 @@
 
 - **主题切换**：右上角按钮按「跟随系统 → 日间模式 → 深夜模式」循环；「设置 → 外观」里可三选一。选择保存在 `localStorage.wi_theme`，首屏脚本会提前应用避免闪烁。
 - **侧边栏**：`border-right` 分割线（收起后正文左侧显示分割线）；顶栏「☰」切换收起/展开，保存在 `localStorage.wi_sidebar_collapsed`。窄屏（≤860px）自动改为上下布局。
-- **设置弹窗**：侧边栏左下角「设置」按钮，包含：外观、AI 提供商管理（需 `ai.manage`）、当前账号与退出登录。
+- **侧边栏入口**：「AI 对话」（有 `ai.chat` 权限可见）用于查看/总结**全局** Webhook 消息；下方是通道列表（第一层分类）；最底部是「设置」按钮。
+- **设置弹窗**（侧边栏左下角「设置」）：
+  1. 外观：日间 / 深夜 / 跟随系统；
+  2. AI 提供商：新增/编辑/删除/测试（需 `ai.manage`）；
+  3. 当前账号：显示用户名、角色、权限，退出登录；
+  4. 账号与权限：用户列表、创建账号、改密码、改角色、自定义权限、禁用、删除（**仅管理员可见**，需要 `users.manage`；普通用户看不到这一块）。
+- **顶部标签**：消息 / 接入 · 代码 / 审计日志（`audit.read`）；AI 对话从侧边栏进入，账号与权限从设置进入。
 
 ---
 
@@ -57,7 +63,7 @@
 
 ### 使用对话
 
-1. 切到「对话」标签页；
+1. 点击侧边栏的「AI 对话」入口；
 2. 顶部「AI 可见通道」勾选允许 AI 查看的通道（默认全部勾选，改动立即刷新「将加载最近 N 条消息」提示）；
 3. 右下角选择提供商与模型；
 4. 左下角「＋」上传截图或调整参数：上下文消息数（默认 50，0~500）、历史消息数（默认 20，0~100）、最大回答 Token（默认 1024，64~8192）、启用思考（Anthropic 扩展思考，需最大 Token ≥ 2048）；
@@ -167,7 +173,7 @@ webhook-inbox/
 │   └── third-party.md     # 第三方站点接入说明
 ├── scripts/
 │   ├── test.mjs           # 本地自测：收件箱/账号/存储（75 项，无需网络）
-│   ├── test-ai.mjs        # 本地自测：AI 对话/模拟上游（45 项，无需网络）
+│   ├── test-ai.mjs        # 本地自测：AI 对话/模拟上游（68 项，无需网络）
 │   ├── mock-env.mjs       # 测试用内存 D1/R2
 │   ├── online-check.mjs   # 线上 API 冒烟测试（自动清理测试数据）
 │   └── ui-check.mjs       # 真实浏览器 UI 冒烟测试（puppeteer-core + chromium）
@@ -198,8 +204,8 @@ wrangler r2 bucket create webhook-inbox-files
 # 然后把 wrangler.toml 里的 [[r2_buckets]] 取消注释
 ```
 
-> 本仓库 `wrangler.toml` 中已填入测试账号下的 D1 database_id `a5762d63-054b-4c18-b9a2-b2c490e33478`，
-> 你自己账号部署时请替换成自己的 id。
+> 本仓库 `wrangler.toml` 中已填入当前部署所用的 D1 `database_id`；如果你换到自己的账号部署，请替换成 `wrangler d1 create` 输出的 id。
+> `wrangler.toml` 里不包含任何密钥/密码，账号密码与 API Key 都通过 `wrangler secret` 或 Cloudflare Dashboard 环境变量配置。
 
 ### 2. 初始化表结构
 
@@ -467,7 +473,7 @@ data: {"error":"…"}
 npm test
 # 等价于：
 # node scripts/test.mjs      # 75 项：收件箱 / 账号 / 权限 / 存储策略
-# node scripts/test-ai.mjs   # 45 项：AI 提供商 / 对话 / 流式 / 附件 / 上下文
+# node scripts/test-ai.mjs   # 68 项：AI 提供商 / 对话 / 流式 / 附件 / 上下文
 
 # 线上 API 冒烟（会创建并自动清理测试数据）：
 NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:2080 \
@@ -482,8 +488,9 @@ BASE_URL=https://webhook-inbox.<sub>.workers.dev ADMIN_USERNAME=admin ADMIN_PASS
 ```
 
 - `scripts/test.mjs`（75 项）：登录/角色、未登录 401、通道 CRUD、viewer 权限、HMAC 签名/过期/错误/缺签名、幂等去重、X-Webhook-Token、用户聚合、按用户过滤、搜索、Markdown 原文、默认 disabled 不存图、R2 策略、custom 策略（模拟图床）、附件下载权限、纯文本、已读/删除、密钥轮换、通道改名、多用户创建/角色切换/自定义权限/禁用/改密码/删除、管理员自保护、审计日志、首页。
-- `scripts/test-ai.mjs`（45 项）：提供商 CRUD/权限/脱敏、上下文预览与通道隔离、截图上传/取回/超 3MB 拒绝/类型校验、OpenAI 兼容流式（reasoning + content + usage）、续聊历史、未选通道不泄露消息、Anthropic 流式（thinking + text）、上游 401 错误保存、非流式 JSON 兜底、对话列表/改设置/清空/删除、参数钳制、空消息校验。
-- `scripts/ui-check.mjs`（47 项，真实 Chromium）：登录页、主题三态循环与深色背景、侧边栏分割线与收起、设置弹窗三外观与新增提供商脱敏、Markdown 渲染与用户聚合、接入页默认 disabled 与代码生成、对话页按钮/默认选中/通道勾选/参数弹出层/小图上传/超 3MB 拒绝/流式思考展开与结束收起/模型切换/新开对话/总结/清空对话/无 JS 报错。
+- `scripts/test-ai.mjs`（68 项）：提供商 CRUD/权限/脱敏、上下文预览与通道隔离、截图上传/取回/超 3MB 拒绝/类型校验、OpenAI 兼容流式（reasoning + content + usage）、续聊历史、未选通道不泄露消息、Anthropic 流式（thinking + text）、上游 401 错误保存、非流式 JSON 兜底、对话列表/改设置/清空/删除、参数钳制、空消息校验。
+- `scripts/ui-check.mjs`（56 项，真实 Chromium）：登录页、主题三态循环与深色背景、侧边栏分割线与收起、设置弹窗三外观与新增提供商脱敏、测试连接错误信息不撑破卡片、账号与权限仅在设置内且管理员可见、侧边栏 AI 对话入口、只读账号看不到管理入口、Markdown 渲染与用户聚合、接入页默认 disabled 与代码生成、对话页按钮/提供商模型选择/通道勾选/参数弹出层/小图上传/超 3MB 拒绝/流式思考展开与结束收起/模型切换/新开对话/总结/清空对话/无 JS 报错。
+- `scripts/online-check.mjs`（21 项，线上）：登录、提供商 CRUD 脱敏与权限、通道与签名 Webhook、上下文预览、截图上传/取回、不可达提供商 502 与落库、清空对话、只读账号隔离。
 
 ---
 

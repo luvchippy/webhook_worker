@@ -84,6 +84,11 @@
   .badge { font-size:11px; background:var(--accent); color:#fff; border-radius:99px; padding:0 6px; min-width:18px; text-align:center; }
   .badge.muted { background:var(--hover); color:var(--muted); }
   .sidebar-footer { margin-top:auto; padding-top:12px; border-top:1px solid var(--line); }
+  .side-nav { display:flex; flex-direction:column; gap:4px; }
+  .nav-item { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 10px; border-radius:8px; border:1px solid var(--line); background:var(--panel); text-align:left; width:100%; }
+  .nav-item:hover { background:var(--hover); }
+  .nav-item.active { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); font-weight:600; }
+  .nav-item .nav-sub { font-size:11px; color:var(--muted); font-weight:400; }
 
   .main { padding:20px 24px; overflow:auto; min-width:0; }
   .topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; flex-wrap:wrap; }
@@ -98,7 +103,7 @@
   .card { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:16px; margin-bottom:14px; }
   .card h3 { margin:0 0 10px; font-size:15px; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
-  .row > * { flex:1; min-width:140px; }
+  .row > * { flex:1 1 160px; min-width:0; }
   .row > .shrink { flex:0 0 auto; min-width:0; }
   .muted { color:var(--muted); font-size:12px; }
   pre { margin:0; white-space:pre-wrap; word-break:break-word; }
@@ -158,8 +163,10 @@
 
   /* 弹窗 */
   .modal-backdrop { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:50; display:flex; align-items:center; justify-content:center; padding:16px; }
-  .modal-card { width:min(560px, 96vw); max-height:90vh; overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; box-shadow:var(--shadow); }
-  .settings-card { width:min(760px, 96vw); }
+  .modal-card { width:min(560px, 96vw); max-height:90vh; overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; box-shadow:var(--shadow); overflow-wrap:anywhere; }
+  #modalBackdrop { z-index:70; }
+  .settings-card { width:min(900px, 96vw); }
+  .test-result { display:block; margin-top:8px; padding:8px 10px; background:var(--panel-2); border:1px solid var(--line); border-radius:8px; font-family:var(--mono); font-size:12px; white-space:pre-wrap; word-break:break-all; overflow-wrap:anywhere; max-height:180px; overflow-y:auto; max-width:100%; }
   .settings-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
   .settings-head h3 { margin:0; }
   .settings-section { border-top:1px solid var(--line); padding:14px 0; }
@@ -237,6 +244,12 @@
     </div>
     <div class="who"><span id="whoName"></span><span class="role" id="whoRole"></span></div>
 
+    <div class="side-nav">
+      <button class="nav-item" id="navChat" data-perm="ai.chat" title="与 AI 对话：可查看全局 Webhook 消息并总结">
+        <span>AI 对话</span><span class="nav-sub">全局消息 · 总结</span>
+      </button>
+    </div>
+
     <div class="side-title"><span>通道（第一层分类）</span>
       <button class="btn small" id="newChannelBtn" data-admin-only>+ 新建</button>
     </div>
@@ -261,9 +274,7 @@
 
     <div class="tabs">
       <button class="tab active" data-tab="inbox" data-perm="messages.read">消息</button>
-      <button class="tab" data-tab="chat" data-perm="ai.chat">对话</button>
       <button class="tab" data-tab="setup">接入 / 代码</button>
-      <button class="tab" data-tab="users" data-perm="users.manage">账号与权限</button>
       <button class="tab" data-tab="audit" data-perm="audit.read">审计日志</button>
     </div>
 
@@ -351,8 +362,6 @@
       <div id="setupWrap" class="hidden"></div>
     </section>
 
-    <!-- 账号与权限页 -->
-    <section id="tab-users" class="hidden"></section>
 
     <!-- 审计日志页 -->
     <section id="tab-audit" class="hidden"></section>

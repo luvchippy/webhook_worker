@@ -110,6 +110,7 @@ try {
   // ---------- 设置弹窗 ----------
   await page.click("#settingsBtn");
   await page.waitForSelector("#settingsModal", { visible: true });
+  await page.waitForSelector("#themeSeg button", { timeout: 10000 });
   const settings = await page.evaluate(() => ({
     text: document.querySelector("#settingsBody").innerText,
     themeBtns: [...document.querySelectorAll("#themeSeg button")].map((b) => b.textContent),
@@ -117,6 +118,22 @@ try {
   }));
   check("设置弹窗有三个外观选项", settings.themeBtns.length === 3 && settings.active.includes("跟随系统") && settings.themeBtns.some((t) => t.includes("日间")) && settings.themeBtns.some((t) => t.includes("深夜")));
   check("设置弹窗包含 AI 提供商与账号区块", settings.text.includes("AI 提供商") && settings.text.includes("账号") && settings.text.includes("当前账号：admin"));
+  await page.waitForFunction(() => document.querySelector("#settingsUsers .user-table"), { timeout: 10000 });
+  const settingsAdmin = await page.evaluate(() => ({
+    hasUsersSection: !!document.querySelector("#settingsUsers .user-table"),
+    hasTabUsers: !!document.querySelector("#tab-users"),
+    text: document.querySelector("#settingsBody").innerText,
+  }));
+  check("「账号与权限」在设置弹窗内，且不再有独立标签页", settingsAdmin.hasUsersSection && !settingsAdmin.hasTabUsers && settingsAdmin.text.includes("账号与权限"));
+  check("设置弹窗里能看到 admin/viewer 账号", settingsAdmin.text.includes("admin") && settingsAdmin.text.includes("viewer") && settingsAdmin.text.includes("环境变量"));
+  check("顶栏标签栏不再有「对话」「账号与权限」", await page.evaluate(() => {
+    const tabs = [...document.querySelectorAll(".tabs .tab[data-tab]")].map((t) => t.textContent);
+    return !tabs.includes("对话") && !tabs.includes("账号与权限") && tabs.includes("消息") && tabs.includes("接入 / 代码") && tabs.includes("审计日志");
+  }));
+  check("侧边栏有「AI 对话」入口", await page.evaluate(() => {
+    const n = document.querySelector("#navChat");
+    return !!n && n.innerText.includes("AI 对话") && !n.classList.contains("hidden");
+  }));
   // 在设置里切换主题
   await page.evaluate(() => { [...document.querySelectorAll("#themeSeg button")].find((b) => b.dataset.themeMode === "dark").click(); });
   await sleep(100);
@@ -135,6 +152,28 @@ try {
   const provText = await page.$eval("#providerList", (e) => e.innerText);
   check("设置里新增提供商成功并脱敏显示密钥", provText.includes("UI测试提供商") && provText.includes("…1234") && provText.includes("mock-model-1"));
   check("设置页不显示 API Key 明文", !provText.includes("sk-ui-test-1234"));
+  // 点击「测试」：错误信息不能撑破设置卡片（自动换行 + 内部滚动）
+  await page.click("[data-test-provider]");
+  await page.waitForFunction(() => {
+    const o = document.querySelector("#pvTestResult");
+    return o && !o.classList.contains("hidden") && o.textContent && !o.textContent.includes("测试中");
+  }, { timeout: 30000 });
+  const overflow = await page.evaluate(() => {
+    const card = document.querySelector(".settings-card");
+    const out = document.querySelector("#pvTestResult");
+    const cardRect = card.getBoundingClientRect();
+    const outRect = out.getBoundingClientRect();
+    return {
+      outInside: outRect.left >= cardRect.left - 1 && outRect.right <= cardRect.right + 1,
+      cardNoHScroll: card.scrollWidth <= card.clientWidth + 1,
+      outNoHScroll: out.scrollWidth <= out.clientWidth + 1,
+      text: out.textContent.slice(0, 120),
+      whiteSpace: getComputedStyle(out).whiteSpace,
+    };
+  });
+  check("测试连接的错误信息不突破设置卡片（无横向溢出）", overflow.outInside && overflow.cardNoHScroll && overflow.outNoHScroll, JSON.stringify(overflow));
+  check("测试结果文本被截短且可读", overflow.text.startsWith("测试失败：HTTP ") && overflow.text.length <= 220, overflow.text);
+  await shot(page, "settings-test-result");
   await page.click("#settingsClose");
   await sleep(100);
   // 切回跟随系统（浅色）
@@ -198,28 +237,44 @@ try {
   await sleep(100);
   check("切换到 Python 代码模板", (await page.$eval("#codeBox", (e) => e.textContent)).includes("import hashlib, hmac, json, time, uuid, requests"));
 
-  // ---------- 对话页 ----------
-  await page.click('.tabs .tab[data-tab="chat"]');
+  // ---------- 对话页（入口在侧边栏） ----------
+  await page.click("#navChat");
   await page.waitForSelector("#tab-chat:not(.hidden)");
+  await page.waitForFunction(() => document.querySelectorAll("#chatChannels input[data-channel]").length > 0, { timeout: 10000 });
+  // 线上可能已有其他通道：只勾选本次测试的通道
+  await page.evaluate((cid) => {
+    document.querySelectorAll("#chatChannels input[data-channel]").forEach((cb) => {
+      if (cb.dataset.channel !== cid && cb.checked) cb.click();
+    });
+  }, channelId);
   await page.waitForFunction(() => document.querySelector("#ctxHint")?.textContent.includes("2 条"), { timeout: 10000 });
-  const chatInit = await page.evaluate(() => ({
+  // 选择本次测试的提供商与模型（线上可能已有其他提供商）
+  await page.click("#providerBtn");
+  await page.waitForSelector("#providerMenu [data-pid]", { timeout: 5000 });
+  await page.evaluate(() => { [...document.querySelectorAll("#providerMenu .menu-item")].find((n) => n.innerText.includes("UI测试提供商")).click(); });
+  await sleep(100);
+  await page.click("#modelBtn");
+  await page.waitForSelector("#modelMenu [data-model]", { timeout: 5000 });
+  await page.evaluate(() => { [...document.querySelectorAll("#modelMenu .menu-item")].find((n) => n.dataset.model === "mock-model-1").click(); });
+  await sleep(100);
+  const chatInit = await page.evaluate((cid) => ({
     tabs: ["#summarizeBtn", "#clearConvBtn", "#newConvBtn", "#newConvBtn2", "#plusBtn", "#providerBtn", "#modelBtn", "#sendBtn"].map((s) => !!document.querySelector(s)),
     providerBtn: document.querySelector("#providerBtn").textContent,
     modelBtn: document.querySelector("#modelBtn").textContent,
-    chips: [...document.querySelectorAll("#chatChannels input[data-channel]")].map((i) => ({ checked: i.checked })),
+    chips: [...document.querySelectorAll("#chatChannels input[data-channel]")].map((i) => ({ id: i.dataset.channel, checked: i.checked })),
     ctxHint: document.querySelector("#ctxHint").textContent,
     convList: document.querySelector("#convList").innerText,
-  }));
+  }), channelId);
   check("对话页按钮齐全", chatInit.tabs.every(Boolean), JSON.stringify(chatInit.tabs));
-  check("默认选中 UI测试提供商 / mock-model-1", chatInit.providerBtn.includes("UI测试提供商") && chatInit.modelBtn.includes("mock-model-1"), JSON.stringify(chatInit));
-  check("AI 可见通道默认勾选且提示 2 条消息", chatInit.chips.length === 1 && chatInit.chips[0].checked && chatInit.ctxHint.includes("2 条"));
+  check("选中 UI测试提供商 / mock-model-1", chatInit.providerBtn.includes("UI测试提供商") && chatInit.modelBtn.includes("mock-model-1"), JSON.stringify(chatInit));
+  check("仅勾选测试通道时提示 2 条消息", chatInit.chips.filter((c) => c.checked).length === 1 && chatInit.chips.find((c) => c.id === channelId)?.checked && chatInit.ctxHint.includes("2 条"), JSON.stringify(chatInit.chips));
   await shot(page, "chat-empty");
 
   // 取消勾选通道 → 提示 0 条
-  await page.click('#chatChannels input[data-channel]');
+  await page.click(`#chatChannels input[data-channel="${channelId}"]`);
   await page.waitForFunction(() => document.querySelector("#ctxHint")?.textContent.includes("0 条"), { timeout: 10000 });
   check("取消勾选通道后可见消息变为 0 条", true);
-  await page.click('#chatChannels input[data-channel]');
+  await page.click(`#chatChannels input[data-channel="${channelId}"]`);
   await page.waitForFunction(() => document.querySelector("#ctxHint")?.textContent.includes("2 条"), { timeout: 10000 });
 
   // + 弹出层与参数
@@ -368,20 +423,52 @@ try {
   await shot(page, "chat-dark");
   await page.evaluate(() => { setTheme("light"); });
 
+  // ---------- 只读账号的设置：没有账号管理区块 ----------
+  if (process.env.VIEWER_USERNAME && process.env.VIEWER_PASSWORD) {
+    await page.click("#logoutBtn");
+    await page.waitForSelector("#loginBtn", { visible: true });
+    await page.type("#loginUser", process.env.VIEWER_USERNAME);
+    await page.type("#loginPass", process.env.VIEWER_PASSWORD);
+    await page.click("#loginBtn");
+    await page.waitForSelector("#appView.show");
+    await page.waitForFunction(() => !!document.querySelector("#navChat"));
+    await page.click("#settingsBtn");
+    await page.waitForSelector("#settingsModal", { visible: true });
+    await sleep(300);
+    const viewerSettings = await page.evaluate(() => ({
+      text: document.querySelector("#settingsBody").innerText,
+      hasUsers: !!document.querySelector("#settingsUsers"),
+      hasTheme: document.querySelectorAll("#themeSeg button").length === 3,
+      newChannelHidden: document.querySelector("#newChannelBtn").classList.contains("hidden"),
+      navChatVisible: !document.querySelector("#navChat").classList.contains("hidden"),
+      editProviderButtons: document.querySelectorAll("[data-edit-provider]").length,
+    }));
+    check("普通只读账号的设置里没有「账号与权限」管理", !viewerSettings.hasUsers && !viewerSettings.text.includes("账号与权限"), JSON.stringify(viewerSettings).slice(0, 200));
+    check("普通只读账号仍可切换外观", viewerSettings.hasTheme);
+    check("只读账号看不到「+ 新建」、不能编辑提供商、仍能看到 AI 对话入口", viewerSettings.newChannelHidden && viewerSettings.editProviderButtons === 0 && viewerSettings.navChatVisible, JSON.stringify(viewerSettings));
+  }
+
   // 页面无 JS 报错
   check("页面没有未捕获的 JS 错误", pageErrors.length === 0, JSON.stringify(pageErrors.slice(0, 5)));
 } catch (e) {
   check("测试脚本未抛异常", false, e && e.stack ? e.stack : String(e));
 } finally {
+  // 注意：结束时可能停在只读账号的会话上，所以清理用管理员账号在 Node 侧重新登录来做
   try {
-    await page.evaluate(async () => {
-      const chs = (await (await fetch("/api/channels")).json()).channels || [];
-      for (const c of chs) if (c.slug === "uitest") await fetch("/api/channels?id=" + c.id, { method: "DELETE" });
-      const ps = (await (await fetch("/api/ai/providers")).json()).providers || [];
-      for (const p of ps) if (p.name === "UI测试提供商") await fetch("/api/ai/providers/" + p.id, { method: "DELETE" });
-      const cs = (await (await fetch("/api/ai/conversations")).json()).conversations || [];
-      for (const c of cs) if (/UI测试|请帮我看看这些反馈|请总结当前/.test(c.title || "")) await fetch("/api/ai/conversations/" + c.id, { method: "DELETE" });
+    const lr = await fetch(BASE + "/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: USER, password: PASS }),
     });
+    const adminCookie = (lr.headers.get("set-cookie") || "").split(";")[0];
+    const jget = async (p) => (await fetch(BASE + p, { headers: { cookie: adminCookie } })).json();
+    const jdel = (p) => fetch(BASE + p, { method: "DELETE", headers: { cookie: adminCookie } });
+    const chs = (await jget("/api/channels")).channels || [];
+    for (const c of chs) if (c.slug === "uitest") await jdel("/api/channels?id=" + c.id);
+    const ps = (await jget("/api/ai/providers")).providers || [];
+    for (const p of ps) if (p.name === "UI测试提供商") await jdel("/api/ai/providers/" + p.id);
+    const cs = (await jget("/api/ai/conversations")).conversations || [];
+    for (const c of cs) if (/UI测试|请帮我看看这些反馈|请总结当前/.test(c.title || "")) await jdel("/api/ai/conversations/" + c.id);
   } catch {}
   await browser.close();
 }

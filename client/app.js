@@ -141,10 +141,14 @@ async function boot() {
   $("#whoRole").textContent = ROLE_LABELS[state.me.role] || state.me.role;
   $("#whoRole").className = "role " + state.me.role;
   document.querySelectorAll("[data-admin-only]").forEach((el) => el.classList.toggle("hidden", !can("channels.manage")));
-  document.querySelectorAll(".tabs .tab[data-perm]").forEach((el) => el.classList.toggle("hidden", !can(el.dataset.perm)));
-  // 如果当前 tab 没权限，回到消息页
+  // 所有带 data-perm 的元素按权限显示/隐藏（侧边栏 AI 对话、标签页等）
+  document.querySelectorAll("[data-perm]").forEach((el) => el.classList.toggle("hidden", !can(el.dataset.perm)));
+  // 如果当前视图没权限或已不存在，回到消息页
+  if (state.tab === "chat" && !can("ai.chat")) state.tab = "inbox";
+  if (state.tab === "users") state.tab = "inbox";
+  if (state.tab === "audit" && !can("audit.read")) state.tab = "inbox";
   const activeTab = document.querySelector(`.tabs .tab[data-tab="${state.tab}"]`);
-  if (activeTab && activeTab.classList.contains("hidden")) state.tab = "inbox";
+  if (state.tab !== "chat" && activeTab && activeTab.classList.contains("hidden")) state.tab = "inbox";
   state.channels = (await api("/api/channels")).channels;
   renderChannels();
   if (!state.channelId && state.channels.length) state.channelId = state.channels[0].id;
@@ -172,6 +176,8 @@ function renderChannels() {
     state.userId = null;
     state.q = "";
     renderChannels();
+    // 从 AI 对话点通道 → 回到该通道的消息页（接入页保持不变，方便切换通道配置）
+    if (state.tab === "chat") { switchTab("inbox"); return; }
     await refreshAll();
   }));
 }
@@ -183,8 +189,7 @@ function currentChannel() {
 // ---------- 刷新当前 tab ----------
 async function refreshAll() {
   const ch = currentChannel();
-  if (state.tab === "chat") { $("#pageTitle").textContent = "对话"; await renderChatTab(); return; }
-  if (state.tab === "users") { $("#pageTitle").textContent = "账号与权限"; renderUsersTab(); return; }
+  if (state.tab === "chat") { $("#pageTitle").textContent = "AI 对话"; await renderChatTab(); return; }
   if (state.tab === "audit") { $("#pageTitle").textContent = "审计日志"; renderAuditTab(); return; }
   if (!ch) {
     $("#inboxEmpty").classList.remove("hidden");
@@ -670,9 +675,9 @@ function openNewChannel() {
   };
 }
 
-// ---------- 账号与权限 ----------
-async function renderUsersTab() {
-  const el = $("#tab-users");
+// ---------- 账号与权限（放在设置弹窗里，仅管理员可见） ----------
+async function renderUsersInto(el) {
+  if (!el) return;
   if (!can("users.manage")) { el.innerHTML = `<div class="notice">需要 users.manage 权限。</div>`; return; }
   try {
     const data = await api("/api/users");
@@ -680,40 +685,38 @@ async function renderUsersTab() {
     state.roles = data.roles;
     state.users = data.users;
     el.innerHTML = `
-      <div class="card">
-        <h3>账号与权限（仅管理员可管理）</h3>
-        <p class="muted">账号保存在 D1（可在控制台直接改密码、改角色、禁用、删除）。环境变量里的账号（标记“环境变量”）始终可用，作为兜底，只能去 Cloudflare 环境变量里改。</p>
-        <div class="row" style="margin:8px 0 0">
-          <input class="field" id="uNewName" placeholder="新用户名" style="margin:0">
-          <input class="field" id="uNewPass" type="password" placeholder="密码（至少 8 位）" style="margin:0">
-          <input class="field" id="uNewDisplay" placeholder="显示名（可选）" style="margin:0">
-          <select class="field" id="uNewRole" style="margin:0">
-            ${data.roles.map((r) => `<option value="${r}">${ROLE_LABELS[r] || r}</option>`).join("")}
-          </select>
-          <button class="btn primary shrink" id="uCreate" style="flex:0 0 auto">创建账号</button>
-        </div>
-        <div id="uCreatePerms" class="perm-grid"></div>
-        <div style="margin-top:14px;overflow:auto">
-          <table class="user-table">
-            <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>权限</th><th>状态</th><th>最后登录</th><th>操作</th></tr></thead>
-            <tbody>
-              ${data.users.map((u) => `<tr>
-                <td><code>${esc(u.username)}</code> ${u.fromEnv ? `<span class="tag env">环境变量</span>` : ""}</td>
-                <td>${esc(u.displayName || "")}</td>
-                <td><span class="tag role-${esc(u.role)}">${esc(ROLE_LABELS[u.role] || u.role)}</span></td>
-                <td>${(u.permissions || []).map((p) => `<span class="tag">${esc(PERM_LABELS[p] || p)}</span>`).join("")}</td>
-                <td>${u.disabled ? `<span class="tag off">已禁用</span>` : `<span class="tag">正常</span>`}</td>
-                <td>${fmtTime(u.lastLoginAt)}</td>
-                <td>
-                  <button class="btn small" data-edit-user="${esc(u.username)}" ${u.fromEnv ? "disabled title='环境变量账号请在 Cloudflare 改'" : ""}>编辑</button>
-                  ${u.fromEnv ? "" : `<button class="btn small danger" data-del-user="${esc(u.username)}">删除</button>`}
-                </td>
-              </tr>`).join("")}
-            </tbody>
-          </table>
-        </div>
+      <p class="muted" style="margin:0 0 8px">账号保存在 D1（可在控制台直接改密码、改角色、禁用、删除）。环境变量里的账号（标记“环境变量”）始终可用，作为兜底，只能去 Cloudflare 环境变量里改。</p>
+      <div class="row" style="margin:8px 0 0">
+        <input class="field" id="uNewName" placeholder="新用户名" style="margin:0">
+        <input class="field" id="uNewPass" type="password" placeholder="密码（至少 8 位）" style="margin:0">
+        <input class="field" id="uNewDisplay" placeholder="显示名（可选）" style="margin:0">
+        <select class="field" id="uNewRole" style="margin:0">
+          ${data.roles.map((r) => `<option value="${r}">${ROLE_LABELS[r] || r}</option>`).join("")}
+        </select>
+        <button class="btn primary shrink" id="uCreate" style="flex:0 0 auto">创建账号</button>
+      </div>
+      <div id="uCreatePerms" class="perm-grid"></div>
+      <div style="margin-top:10px;overflow:auto">
+        <table class="user-table">
+          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>权限</th><th>状态</th><th>最后登录</th><th>操作</th></tr></thead>
+          <tbody>
+            ${data.users.map((u) => `<tr>
+              <td><code>${esc(u.username)}</code> ${u.fromEnv ? `<span class="tag env">环境变量</span>` : ""}</td>
+              <td>${esc(u.displayName || "")}</td>
+              <td><span class="tag role-${esc(u.role)}">${esc(ROLE_LABELS[u.role] || u.role)}</span></td>
+              <td>${(u.permissions || []).map((p) => `<span class="tag">${esc(PERM_LABELS[p] || p)}</span>`).join("")}</td>
+              <td>${u.disabled ? `<span class="tag off">已禁用</span>` : `<span class="tag">正常</span>`}</td>
+              <td>${fmtTime(u.lastLoginAt)}</td>
+              <td>
+                <button class="btn small" data-edit-user="${esc(u.username)}" ${u.fromEnv ? "disabled title='环境变量账号请在 Cloudflare 改'" : ""}>编辑</button>
+                ${u.fromEnv ? "" : `<button class="btn small danger" data-del-user="${esc(u.username)}">删除</button>`}
+              </td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
       </div>`;
 
+    const rerender = () => renderUsersInto(el);
     const refreshPermsBox = () => {
       const role = $("#uNewRole").value;
       const box = $("#uCreatePerms");
@@ -733,13 +736,13 @@ async function renderUsersTab() {
           displayName: $("#uNewDisplay").value.trim(),
           role, permissions,
         }) });
-        await renderUsersTab();
+        await rerender();
       } catch (e) { alert(e.message); }
     };
     el.querySelectorAll("[data-edit-user]").forEach((b) => b.addEventListener("click", () => openEditUser(b.dataset.editUser)));
     el.querySelectorAll("[data-del-user]").forEach((b) => b.addEventListener("click", async () => {
       if (!confirm(`确定删除账号 ${b.dataset.delUser}？`)) return;
-      try { await api("/api/users?username=" + encodeURIComponent(b.dataset.delUser), { method: "DELETE" }); await renderUsersTab(); }
+      try { await api("/api/users?username=" + encodeURIComponent(b.dataset.delUser), { method: "DELETE" }); await rerender(); }
       catch (e) { alert(e.message); }
     }));
   } catch (e) {
@@ -789,7 +792,7 @@ function openEditUser(username) {
       if ($("#ePass").value) body.password = $("#ePass").value;
       await api("/api/users?username=" + encodeURIComponent(username), { method: "PATCH", body: JSON.stringify(body) });
       backdrop.style.display = "none";
-      await renderUsersTab();
+      await renderSettings();
     } catch (e) { alert(e.message); }
   };
 }
@@ -814,23 +817,40 @@ async function renderAuditTab() {
 }
 
 // =====================================================================
-// 设置弹窗：外观 / AI 提供商 / 账号
+// 设置弹窗：外观 / AI 提供商 / 当前账号 / 账号与权限（仅管理员）
 // =====================================================================
-function openSettings() {
+async function openSettings() {
   const modal = $("#settingsModal");
   modal.style.display = "flex";
-  renderSettings();
+  if (can("ai.chat") && !state.ai.providersLoaded) {
+    try { await loadAiProviders(); } catch {}
+  }
+  await renderSettings();
 }
 function closeSettings() {
   $("#settingsModal").style.display = "none";
   state.ai.editingProviderId = null;
 }
 
-function renderSettings() {
+function formatProviderTestError(r) {
+  let raw = String(r.error || "");
+  let msg = raw;
+  try {
+    const j = JSON.parse(raw);
+    msg = j.error || j.detail || j.message || (j.errors && (j.errors[0]?.message || JSON.stringify(j.errors[0]))) || raw;
+    if (typeof msg === "object") msg = JSON.stringify(msg);
+  } catch {}
+  msg = String(msg || "").replace(/\s+/g, " ").trim();
+  if (msg.length > 500) msg = msg.slice(0, 500) + "…";
+  return (r.status ? `HTTP ${r.status}：` : "") + (msg || "未知错误");
+}
+
+async function renderSettings() {
   const body = $("#settingsBody");
   if (!body) return;
   const canManageAi = can("ai.manage");
   const canChat = can("ai.chat");
+  const canManageUsers = can("users.manage");
   const providers = state.ai.providers || [];
   const editing = state.ai.editingProviderId ? providers.find((p) => p.id === state.ai.editingProviderId) : null;
   body.innerHTML = `
@@ -891,20 +911,26 @@ function renderSettings() {
           <div class="row">
             <button class="btn primary shrink" id="pvSave">${editing ? "保存修改" : "添加提供商"}</button>
             <button class="btn shrink" id="pvReset">${editing ? "取消编辑" : "清空表单"}</button>
-            <span class="muted shrink" id="pvTestResult"></span>
           </div>
+          <pre class="test-result hidden" id="pvTestResult"></pre>
         </div>` : ""}
       `}
     </div>
 
     <div class="settings-section">
-      <h4>账号</h4>
+      <h4>当前账号</h4>
       <div class="row">
         <span>当前账号：<code>${esc(state.me?.username || "")}</code> <span class="tag role-${esc(state.me?.role || "")}">${esc(ROLE_LABELS[state.me?.role] || state.me?.role || "")}</span></span>
         <button class="btn small shrink" id="settingsLogout">退出登录</button>
       </div>
       <p class="muted" style="margin:8px 0 0">权限：${(state.me?.permissions || []).map((p) => `<span class="tag">${esc(PERM_LABELS[p] || p)}</span>`).join("")}</p>
     </div>
+
+    ${canManageUsers ? `
+    <div class="settings-section">
+      <h4>账号与权限 <span class="muted" style="font-weight:400">（仅管理员可见）</span></h4>
+      <div id="settingsUsers"><div class="muted">加载中…</div></div>
+    </div>` : ""}
   `;
 
   // 外观
@@ -916,20 +942,31 @@ function renderSettings() {
   const logoutBtn = $("#settingsLogout");
   if (logoutBtn) logoutBtn.onclick = async () => { closeSettings(); await doLogout(); };
 
-  if (!canManageAi) return;
+  // 账号与权限（仅管理员可见）
+  const maybeRenderUsers = () => (canManageUsers ? renderUsersInto($("#settingsUsers")) : Promise.resolve());
+
+  if (!canManageAi) { await maybeRenderUsers(); return; }
   body.querySelectorAll("[data-edit-provider]").forEach((b) => b.addEventListener("click", () => {
     state.ai.editingProviderId = b.dataset.editProvider;
     renderSettings();
   }));
   body.querySelectorAll("[data-test-provider]").forEach((b) => b.addEventListener("click", async () => {
     const out = $("#pvTestResult");
-    if (out) out.textContent = "测试中…";
+    const setResult = (text, isError) => {
+      if (!out) return;
+      out.classList.remove("hidden");
+      out.textContent = text;
+      out.style.color = isError ? "var(--danger)" : "var(--ok)";
+    };
+    setResult("测试中…", false);
     try {
       const r = await api(`/api/ai/providers/${encodeURIComponent(b.dataset.testProvider)}/test`, { method: "POST" });
-      const msg = r.ok ? `连接成功，可用模型 ${r.models.length} 个${r.models.length ? "：" + r.models.slice(0, 8).join("、") : ""}` : `测试失败：${r.error || ("HTTP " + r.status)}`;
-      if (out) out.textContent = msg;
-      else alert(msg);
-    } catch (e) { if (out) out.textContent = "测试失败：" + e.message; else alert(e.message); }
+      if (r.ok) {
+        setResult(`连接成功（HTTP ${r.status}）：可用模型 ${r.models.length} 个${r.models.length ? "：" + r.models.slice(0, 12).join("、") : ""}`, false);
+      } else {
+        setResult(`测试失败：${formatProviderTestError(r)}`, true);
+      }
+    } catch (e) { setResult("测试失败：" + e.message, true); }
   }));
   body.querySelectorAll("[data-del-provider]").forEach((b) => b.addEventListener("click", async () => {
     const p = providers.find((x) => x.id === b.dataset.delProvider);
@@ -960,10 +997,12 @@ function renderSettings() {
       }
       state.ai.editingProviderId = null;
       await loadAiProviders();
-      renderSettings();
+      await renderSettings();
       renderChatIfVisible();
     } catch (e) { alert(e.message); }
   };
+
+  await maybeRenderUsers();
 }
 
 // =====================================================================
@@ -1444,11 +1483,14 @@ function applyPlusSettings() {
   }
 }
 
-// ---------- 标签页 ----------
+// ---------- 视图切换 ----------
 function switchTab(tab) {
+  if (tab === "chat" && !can("ai.chat")) return;
   state.tab = tab;
   document.querySelectorAll(".tabs .tab[data-tab]").forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
-  ["inbox", "chat", "setup", "users", "audit"].forEach((t) => {
+  const navChat = $("#navChat");
+  if (navChat) navChat.classList.toggle("active", tab === "chat");
+  ["inbox", "chat", "setup", "audit"].forEach((t) => {
     const el = $(`#tab-${t}`);
     if (el) el.classList.toggle("hidden", t !== tab);
   });
@@ -1462,6 +1504,7 @@ $("#logoutBtn").onclick = doLogout;
 $("#newChannelBtn").onclick = openNewChannel;
 $("#themeBtn").onclick = cycleTheme;
 $("#sidebarToggle").onclick = () => { state.sidebarCollapsed = !state.sidebarCollapsed; applySidebar(); };
+$("#navChat").onclick = () => switchTab("chat");
 $("#settingsBtn").onclick = openSettings;
 $("#settingsClose").onclick = closeSettings;
 $("#settingsModal").addEventListener("click", (e) => { if (e.target.id === "settingsModal") closeSettings(); });

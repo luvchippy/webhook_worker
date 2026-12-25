@@ -1,7 +1,7 @@
 // 线上冒烟测试：针对已部署的 Worker 做一遍端到端检查，并清理自己创建的数据。
 // 用法（需要能访问目标地址；本机可用代理）：
 //   NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:2080 \
-//     BASE_URL=https://webhook-inbox.zht93060-7b7.workers.dev \
+//     BASE_URL=https://webhook-inbox.<sub>.workers.dev \
 //     ADMIN_USERNAME=admin ADMIN_PASSWORD='...' VIEWER_USERNAME=viewer VIEWER_PASSWORD='...' \
 //     node scripts/online-check.mjs
 import crypto from "node:crypto";
